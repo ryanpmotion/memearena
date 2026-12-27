@@ -309,8 +309,12 @@ function render(state) {
   dot.className = "dot " + (e.global_kill_switch ? "killed" : (e.running ? "" : "paused"));
   document.getElementById("pauseBtn").textContent = e.running ? "Pause" : "Resume";
   document.getElementById("killBtn").textContent = e.global_kill_switch ? "Reset Kill Switch" : "Kill Switch";
+  const reg = e.sol_regime || { regime: "UNKNOWN", sol_1h_pct: 0 };
+  const regTag = reg.regime && reg.regime !== "UNKNOWN"
+    ? ` • SOL Regime: ${reg.regime} (${Number(reg.sol_1h_pct||0)>=0?'+':''}${Number(reg.sol_1h_pct||0).toFixed(1)}% 1h)`
+    : "";
   document.getElementById("engineMeta").textContent =
-    `Cycle #${e.cycle_count} • Poll every ${e.poll_interval_seconds}s • Last update: ${fmtTime(e.last_cycle_ts)} (${e.last_cycle_duration_ms}ms)` +
+    `Cycle #${e.cycle_count} • Poll every ${e.poll_interval_seconds}s • Last update: ${fmtTime(e.last_cycle_ts)} (${e.last_cycle_duration_ms}ms)${regTag}` +
     (e.last_error ? ` • Error: ${e.last_error}` : "");
 
   const feedsEl = document.getElementById("feedsBar");

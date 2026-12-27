@@ -338,3 +338,72 @@ def test_fee_hurdle_blocks_high_fee_thin_pumpfun_pool() -> None:
     assert dec.checks["fee_hurdle_ok"] is False
 
 
+def test_macro_regime_blocks_risk_off_and_scales_chop() -> None:
+    g = RiskGuardrails(RiskConfig())
+    dec_off = g.evaluate_buy(
+        signal=_signal(),
+        equity_usd=100.0,
+        cash_usd=100.0,
+        open_positions=[],
+        daily_pnl_usd=0.0,
+        day_start_equity_usd=100.0,
+        consecutive_losses=0,
+        last_loss_ts=0.0,
+        last_token_trade_ts=None,
+        rug_report=_good_rug(),
+        kill_switch_active=False,
+        regime_size_mult=0.0,
+    )
+    assert dec_off.approved is False
+    assert dec_off.checks["macro_regime_ok"] is False
+
+    dec_on = g.evaluate_buy(
+        signal=_signal(),
+        equity_usd=100.0,
+        cash_usd=100.0,
+        open_positions=[],
+        daily_pnl_usd=0.0,
+        day_start_equity_usd=100.0,
+        consecutive_losses=0,
+        last_loss_ts=0.0,
+        last_token_trade_ts=None,
+        rug_report=_good_rug(),
+        kill_switch_active=False,
+        regime_size_mult=1.0,
+    )
+    dec_chop = g.evaluate_buy(
+        signal=_signal(),
+        equity_usd=100.0,
+        cash_usd=100.0,
+        open_positions=[],
+        daily_pnl_usd=0.0,
+        day_start_equity_usd=100.0,
+        consecutive_losses=0,
+        last_loss_ts=0.0,
+        last_token_trade_ts=None,
+        rug_report=_good_rug(),
+        kill_switch_active=False,
+        regime_size_mult=0.5,
+    )
+    assert dec_on.approved is True and dec_chop.approved is True
+    assert dec_chop.adjusted_size_usd < dec_on.adjusted_size_usd
+
+
+def test_volatility_scaling_and_bundle_risk_label_block() -> None:
+    g = RiskGuardrails(RiskConfig())
+    calm = _signal()
+    calm.market.price_change_5m_pct = 5.0
+    wild = _signal()
+    wild.market.price_change_5m_pct = 85.0
+    d_calm = g.evaluate_buy(calm, 100.0, 100.0, [], 0.0, 100.0, 0, 0.0, None, _good_rug(), False)
+    d_wild = g.evaluate_buy(wild, 100.0, 100.0, [], 0.0, 100.0, 0, 0.0, None, _good_rug(), False)
+    assert d_wild.adjusted_size_usd < d_calm.adjusted_size_usd
+
+    bundled_rug = _good_rug()
+    bundled_rug.risks = ["High insider bundled supply"]
+    d_bundle = g.evaluate_buy(calm, 100.0, 100.0, [], 0.0, 100.0, 0, 0.0, None, bundled_rug, False)
+    assert d_bundle.approved is False
+    assert d_bundle.checks["no_bundle_or_insider_risk"] is False
+
+
+

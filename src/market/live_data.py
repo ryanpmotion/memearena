@@ -31,6 +31,40 @@ class LiveMarketClient:
     async def close(self) -> None:
         await self._client.aclose()
 
+    async def fetch_sol_regime(self, cache_ttl: float = 120.0) -> dict[str, Any]:
+        """Lightweight macro regime filter using live SOL/USDC 1h & 5m change (cached 2m).
+
+        Inspired by crypto regime-trading repos (HMM_TR_Alg, crypto-regime-trader):
+          - RISK_ON      (SOL 1h >= -2.5%): full allowed position sizing (1.0x)
+          - CHOP_CAUTION (-5.0% <= SOL 1h < -2.5%): half position sizing (0.5x)
+          - RISK_OFF     (SOL 1h < -5.0%): pause new BUY entries (0.0x)
+        """
+        now = time.time()
+        cached = getattr(self, "_sol_regime_cache", None)
+        if cached and (now - cached[0]) < cache_ttl:
+            return cached[1]
+        wsol = "So11111111111111111111111111111111111111112"
+        data = await self.fetch_tokens_market_data([wsol])
+        sol = data.get(wsol)
+        if not sol:
+            return {"regime": "UNKNOWN", "sol_1h_pct": 0.0, "sol_price_usd": 0.0, "size_mult": 1.0}
+        chg1h = sol.price_change_1h_pct
+        if chg1h < -5.0:
+            regime, mult = "RISK_OFF", 0.0
+        elif chg1h < -2.5:
+            regime, mult = "CHOP_CAUTION", 0.5
+        else:
+            regime, mult = "RISK_ON", 1.0
+        res = {
+            "regime": regime,
+            "sol_1h_pct": round(chg1h, 2),
+            "sol_5m_pct": round(sol.price_change_5m_pct, 2),
+            "sol_price_usd": round(sol.price_usd, 2),
+            "size_mult": mult,
+        }
+        self._sol_regime_cache = (now, res)
+        return res
+
     def _record_health(self, name: str, ok: bool, latency_ms: int, error: str = "") -> None:
         entry = self.health.setdefault(
             name, {"status": "idle", "last_ok": 0.0, "latency_ms": 0, "error": ""}

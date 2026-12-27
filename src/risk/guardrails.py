@@ -49,15 +49,21 @@ class RiskGuardrails:
         rug_report: RugCheckReport | None,
         kill_switch_active: bool,
         token_cooldown_override_seconds: int | None = None,
+        regime_size_mult: float = 1.0,
     ) -> GuardrailDecision:
         checks: dict[str, bool] = {}
         reasons: list[str] = []
         now = time.time()
 
-        # 1. Kill switch
+        # 1. Kill switch & macro SOL regime gate
         checks["kill_switch_clear"] = not kill_switch_active
         if kill_switch_active:
             reasons.append("BLOCKED_KILL_SWITCH: Strategy or global kill switch is active")
+
+        regime_ok = regime_size_mult > 0.0
+        checks["macro_regime_ok"] = regime_ok
+        if not regime_ok:
+            reasons.append("BLOCKED_RISK_OFF_REGIME: SOL 1h dump < -5%; pausing new entries")
 
         # 2. Adversarial description / prompt-injection shield
         untrusted = [
@@ -220,15 +226,36 @@ class RiskGuardrails:
                     f"BLOCKED_SINGLE_WHALE: {rug_report.single_holder_pct:.1f}% > {self.cfg.max_single_holder_pct:.1f}%"
                 )
 
+            # Inspect RugCheck risk labels for bundle / insider / honeypot / Token-2022 traps
+            bad_keywords = ("bundle", "insider", "honeypot", "transfer fee", "permanent delegate")
+            flagged_risks = [
+                rk for rk in (rug_report.risks or []) if any(kw in rk.lower() for kw in bad_keywords)
+            ]
+            bundle_ok = len(flagged_risks) == 0
+            checks["no_bundle_or_insider_risk"] = bundle_ok
+            if not bundle_ok:
+                reasons.append("BLOCKED_RUGCHECK_RISK_LABEL: " + ", ".join(flagged_risks[:2]))
+
         # 10. Deterministic position sizing (clamped hard by equity & exposure caps)
         current_exposure_usd = sum(float(p.get("current_value_usd", p.get("size_usd", 0.0))) for p in open_positions)
         max_exposure_usd = equity_usd * self.cfg.max_portfolio_exposure_pct
         remaining_exposure_usd = max(0.0, max_exposure_usd - current_exposure_usd)
 
-        # Slight sizing scale inside [0.6, 1.0] * max_position_pct, never above cap!
+        # 10. Deterministic volatility- & regime-scaled sizing (hard-capped by max_position_pct)
         clamped_conf = max(0.0, min(1.0, float(signal.confidence)))
         target_pct = self.cfg.max_position_pct * (0.60 + 0.40 * clamped_conf)
-        target_size_usd = equity_usd * target_pct
+
+        # Volatility scaling: shrink size on wild vertical 5m moves (fractional risk control)
+        vol_5m_abs = abs(m.price_change_5m_pct)
+        if vol_5m_abs >= 60.0:
+            vol_mult = 0.55
+        elif vol_5m_abs >= 30.0:
+            vol_mult = 0.75
+        else:
+            vol_mult = 1.0
+
+        regime_mult = max(0.0, min(1.0, float(regime_size_mult)))
+        target_size_usd = equity_usd * target_pct * vol_mult * regime_mult
 
         # Leave cash buffer for fees
         usable_cash = max(0.0, cash_usd - self.cfg.solana_network_fee_usd - 0.50)

@@ -40,6 +40,7 @@ class PaperTradingEngine:
         self.last_cycle_duration_ms = 0
         self.cycle_count = 0
         self.last_error = ""
+        self.sol_regime: dict[str, Any] = {"regime": "UNKNOWN", "sol_1h_pct": 0.0, "sol_price_usd": 0.0, "size_mult": 1.0}
         self._lock = asyncio.Lock()
         self._init_db()
 
@@ -633,6 +634,7 @@ class PaperTradingEngine:
                 rug_report=rug_report,
                 kill_switch_active=self.global_kill_switch,
                 token_cooldown_override_seconds=cd_override,
+                regime_size_mult=float(self.sol_regime.get("size_mult", 1.0)),
             )
 
             if decision.approved:
@@ -657,6 +659,7 @@ class PaperTradingEngine:
             t0 = time.monotonic()
             self.last_error = ""
             try:
+                self.sol_regime = await self.market.fetch_sol_regime()
                 social_task = self.rival_strategy.scan()
                 smart_task = self.smart_strategy.scan()
                 (rival_signals, inj_alerts), (smart_signals, _wallet_evts) = await asyncio.gather(
@@ -818,6 +821,7 @@ class PaperTradingEngine:
                 "last_cycle_duration_ms": self.last_cycle_duration_ms,
                 "poll_interval_seconds": self.cfg.poll_interval_seconds,
                 "fast_exit_interval_seconds": self.cfg.fast_exit_interval_seconds,
+                "sol_regime": self.sol_regime,
                 "last_error": self.last_error,
             },
             "guardrails": {
