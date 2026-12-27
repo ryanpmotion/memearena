@@ -1,0 +1,364 @@
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from src.market.live_data import LiveMarketClient, USER_AGENT
+from src.models import StrategySignal, TokenMarketData
+
+WSOL_MINT = "So11111111111111111111111111111111111111112"
+STABLE_MINTS = {
+    WSOL_MINT,
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",  # USDC
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",  # USDT
+}
+
+
+class SmartMoneyStrategy:
+    """Strategy 2: Tracks real Solana smart-money wallets in real time.
+
+    Supports two live modes:
+      - Helius Enhanced Transactions API (when HELIUS_API_KEY is set in .env)
+      - Free Public Solana RPC balance-diff swap decoder (zero-key default)
+
+    Also monitors live DEX flow acceleration (smart accumulation signature) as a
+    secondary signal when wallets are quiet or public RPC rate-limits briefly.
+    """
+
+    NAME = "smart_money"
+
+    def __init__(
+        self,
+        market: LiveMarketClient,
+        wallets_path: Path,
+        solana_rpc_url: str = "https://api.mainnet-beta.solana.com",
+        helius_api_key: str = "",
+    ) -> None:
+        self.market = market
+        self.wallets_path = wallets_path
+        self.solana_rpc_url = solana_rpc_url
+        self.helius_api_key = helius_api_key.strip()
+        self._client = httpx.AsyncClient(
+            timeout=12.0,
+            headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
+        )
+        self._seen_signatures: set[str] = set()
+        self.recent_wallet_events: list[dict[str, Any]] = []
+        self.health: dict[str, dict[str, Any]] = {
+            "solana_rpc": {"status": "idle", "last_ok": 0.0, "error": "", "mode": "public_rpc"},
+            "helius": {
+                "status": "ok" if self.helius_api_key else "optional_unconfigured",
+                "last_ok": 0.0,
+                "error": "" if self.helius_api_key else "Add HELIUS_API_KEY in .env for instant decoded swaps",
+            },
+        }
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+    def load_wallets(self) -> list[dict[str, Any]]:
+        if not self.wallets_path.exists():
+            return []
+        try:
+            data = json.loads(self.wallets_path.read_text(encoding="utf-8"))
+            return [w for w in (data.get("wallets") or []) if isinstance(w, dict) and w.get("address")]
+        except Exception:
+            return []
+
+    def save_wallets(self, wallets: list[dict[str, Any]]) -> None:
+        payload = {
+            "description": "Curated Solana smart-money & high-conviction wallets tracked in real time.",
+            "wallets": wallets,
+        }
+        self.wallets_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    async def _poll_wallet_helius(self, address: str, label: str) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        try:
+            url = f"https://api.helius.xyz/v0/addresses/{address}/transactions"
+            r = await self._client.get(
+                url,
+                params={"api-key": self.helius_api_key, "limit": 12},
+            )
+            r.raise_for_status()
+            txs = r.json() or []
+            self.health["helius"]["status"] = "ok"
+            self.health["helius"]["last_ok"] = time.time()
+            self.health["helius"]["error"] = ""
+            for tx in txs:
+                sig = str(tx.get("signature") or "")
+                if not sig or sig in self._seen_signatures:
+                    continue
+                self._seen_signatures.add(sig)
+                transfers = tx.get("tokenTransfers") or []
+                for tr in transfers:
+                    mint = str(tr.get("mint") or "")
+                    if not mint or mint in STABLE_MINTS:
+                        continue
+                    to_acc = str(tr.get("toUserAccount") or "")
+                    from_acc = str(tr.get("fromUserAccount") or "")
+                    if to_acc == address:
+                        events.append(
+                            {
+                                "wallet": address,
+                                "label": label,
+                                "mint": mint,
+                                "side": "BUY",
+                                "amount": float(tr.get("tokenAmount") or 0.0),
+                                "signature": sig,
+                                "source": "helius_swap",
+                                "timestamp": float(tx.get("timestamp") or time.time()),
+                            }
+                        )
+                    elif from_acc == address:
+                        events.append(
+                            {
+                                "wallet": address,
+                                "label": label,
+                                "mint": mint,
+                                "side": "SELL",
+                                "amount": float(tr.get("tokenAmount") or 0.0),
+                                "signature": sig,
+                                "source": "helius_swap",
+                                "timestamp": float(tx.get("timestamp") or time.time()),
+                            }
+                        )
+        except Exception as exc:
+            self.health["helius"]["status"] = "degraded"
+            self.health["helius"]["error"] = str(exc)[:140]
+        return events
+
+    async def _poll_wallet_public_rpc(self, address: str, label: str) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        try:
+            r = await self._client.post(
+                self.solana_rpc_url,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "getSignaturesForAddress",
+                    "params": [address, {"limit": 5}],
+                },
+            )
+            r.raise_for_status()
+            payload = r.json()
+            if payload.get("error"):
+                raise RuntimeError(str(payload["error"]))
+            sigs = payload.get("result") or []
+            self.health["solana_rpc"]["status"] = "ok"
+            self.health["solana_rpc"]["last_ok"] = time.time()
+            self.health["solana_rpc"]["error"] = ""
+
+            for item in sigs[:3]:
+                sig = str(item.get("signature") or "")
+                if not sig or item.get("err") is not None or sig in self._seen_signatures:
+                    continue
+                self._seen_signatures.add(sig)
+
+                tx_res = await self._client.post(
+                    self.solana_rpc_url,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "getTransaction",
+                        "params": [
+                            sig,
+                            {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0},
+                        ],
+                    },
+                )
+                if tx_res.status_code != 200:
+                    continue
+                tx_data = (tx_res.json().get("result") or {})
+                meta = tx_data.get("meta") or {}
+                pre_bal = {
+                    (b.get("owner"), b.get("mint")): float(
+                        ((b.get("uiTokenAmount") or {}).get("uiAmount") or 0.0)
+                    )
+                    for b in (meta.get("preTokenBalances") or [])
+                }
+                post_bal = {
+                    (b.get("owner"), b.get("mint")): float(
+                        ((b.get("uiTokenAmount") or {}).get("uiAmount") or 0.0)
+                    )
+                    for b in (meta.get("postTokenBalances") or [])
+                }
+                all_keys = set(pre_bal.keys()) | set(post_bal.keys())
+                for owner, mint in all_keys:
+                    if owner != address or not mint or mint in STABLE_MINTS:
+                        continue
+                    delta = post_bal.get((owner, mint), 0.0) - pre_bal.get((owner, mint), 0.0)
+                    if abs(delta) <= 0.0:
+                        continue
+                    events.append(
+                        {
+                            "wallet": address,
+                            "label": label,
+                            "mint": mint,
+                            "side": "BUY" if delta > 0 else "SELL",
+                            "amount": round(abs(delta), 4),
+                            "signature": sig,
+                            "source": "solana_public_rpc",
+                            "timestamp": float(tx_data.get("blockTime") or time.time()),
+                        }
+                    )
+        except Exception as exc:
+            self.health["solana_rpc"]["status"] = "degraded"
+            self.health["solana_rpc"]["error"] = str(exc)[:140]
+        return events
+
+    async def scan(self) -> tuple[list[StrategySignal], list[dict[str, Any]]]:
+        """Poll tracked smart-money wallets + on-chain DEX accumulation flow."""
+        now = time.time()
+        wallets = [w for w in self.load_wallets() if w.get("enabled", True)]
+        wallet_events: list[dict[str, Any]] = []
+
+        # Poll enabled wallets (limit per cycle to be respectful of free RPC rate limits)
+        for w in wallets[:4]:
+            addr = str(w["address"]).strip()
+            label = str(w.get("label") or addr[:6])
+            if self.helius_api_key:
+                evts = await self._poll_wallet_helius(addr, label)
+            else:
+                evts = await self._poll_wallet_public_rpc(addr, label)
+            wallet_events.extend(evts)
+
+        if wallet_events:
+            self.recent_wallet_events = (wallet_events + self.recent_wallet_events)[:40]
+
+        # Track convergence (how many distinct smart wallets bought each mint)
+        buys_by_mint: dict[str, list[dict[str, Any]]] = {}
+        sells_by_mint: dict[str, list[dict[str, Any]]] = {}
+        for ev in wallet_events:
+            if ev["side"] == "BUY":
+                buys_by_mint.setdefault(ev["mint"], []).append(ev)
+            else:
+                sells_by_mint.setdefault(ev["mint"], []).append(ev)
+
+        # Also pull active DexScreener Solana boosted/profiled pools to score on-chain
+        # accumulation behavior (distinct high buy/sell ratio + sustained 1h/5m volume)
+        boosts = await self.market.fetch_token_boosts("solana", top=True)
+        profiles = await self.market.fetch_token_profiles("solana")
+        flow_mints = [
+            str(x.get("tokenAddress") or "").strip()
+            for x in (boosts + profiles)
+            if x.get("tokenAddress")
+        ]
+        # Store descriptions so guardrail injection shield scans them too!
+        desc_map = {
+            str(x.get("tokenAddress") or "").strip(): str(x.get("description") or "")
+            for x in (boosts + profiles)
+            if x.get("tokenAddress") and x.get("description")
+        }
+
+        all_candidate_mints = list(dict.fromkeys(list(buys_by_mint.keys()) + list(sells_by_mint.keys()) + flow_mints))[:30]
+        market_map = await self.market.fetch_tokens_market_data(all_candidate_mints)
+
+        signals: list[StrategySignal] = []
+
+        # 1. Direct smart-wallet BUY signals (highest priority)
+        for mint, evts in buys_by_mint.items():
+            mkt = market_map.get(mint)
+            if not mkt:
+                continue
+            if mint in desc_map and not mkt.description:
+                mkt.description = desc_map[mint]
+            unique_wallets = len({e["wallet"] for e in evts})
+            conf = min(0.98, 0.72 + 0.12 * unique_wallets)
+            labels = ", ".join(sorted({e["label"] for e in evts}))
+            signals.append(
+                StrategySignal(
+                    strategy=self.NAME,
+                    mint=mint,
+                    symbol=mkt.symbol,
+                    name=mkt.name,
+                    side="BUY",
+                    confidence=round(conf, 3),
+                    source=evts[0]["source"],
+                    reason=f"Smart wallet BUY ({unique_wallets} wallet(s): {labels})",
+                    market=mkt,
+                    timestamp=now,
+                    metadata={"wallet_convergence": unique_wallets, "wallet_labels": labels},
+                )
+            )
+
+        # 2. Direct smart-wallet SELL signals (triggers exits if we hold that mint)
+        for mint, evts in sells_by_mint.items():
+            mkt = market_map.get(mint) or TokenMarketData(mint=mint, symbol=mint[:6], name=mint[:6])
+            labels = ", ".join(sorted({e["label"] for e in evts}))
+            signals.append(
+                StrategySignal(
+                    strategy=self.NAME,
+                    mint=mint,
+                    symbol=mkt.symbol,
+                    name=mkt.name,
+                    side="SELL",
+                    confidence=0.90,
+                    source=evts[0]["source"],
+                    reason=f"Smart wallet EXIT ({labels})",
+                    market=mkt,
+                    timestamp=now,
+                    metadata={"wallet_labels": labels},
+                )
+            )
+
+        # 3. On-chain accumulation flow signals (strong buy/sell imbalance + sustained liquidity/volume)
+        already_signaled = set(buys_by_mint.keys())
+        for mint in flow_mints:
+            if mint in already_signaled:
+                continue
+            mkt = market_map.get(mint)
+            if not mkt:
+                continue
+            if mint in desc_map and not mkt.description:
+                mkt.description = desc_map[mint]
+            bs_5m = mkt.buys_5m / max(mkt.sells_5m, 1)
+            bs_1h = mkt.buys_1h / max(mkt.sells_1h, 1)
+            vol_accel = mkt.volume_5m_usd / max(mkt.volume_1h_usd / 12.0, 1.0)
+            # Only trigger when actual buying dominates AND volume is accelerating
+            if bs_5m >= 1.15 and bs_1h >= 1.05 and mkt.volume_5m_usd >= 2500 and vol_accel >= 0.9:
+                conf = (
+                    0.30 * min(1.0, bs_5m / 2.2)
+                    + 0.25 * min(1.0, bs_1h / 1.8)
+                    + 0.25 * min(1.0, vol_accel / 2.5)
+                    + 0.20 * min(1.0, mkt.liquidity_usd / 100_000.0)
+                )
+                conf = round(max(0.0, min(0.92, conf)), 3)
+                if conf >= 0.50:
+                    signals.append(
+                        StrategySignal(
+                            strategy=self.NAME,
+                            mint=mint,
+                            symbol=mkt.symbol,
+                            name=mkt.name,
+                            side="BUY",
+                            confidence=conf,
+                            source="onchain_flow_radar",
+                            reason=(
+                                f"Accumulation flow | B/S5m={bs_5m:.2f} | "
+                                f"B/S1h={bs_1h:.2f} | volAccel={vol_accel:.2f}x"
+                            ),
+                            market=mkt,
+                            timestamp=now,
+                            metadata={"wallet_convergence": 0, "vol_accel": round(vol_accel, 2)},
+                        )
+                    )
+
+        # Keep direct wallet signals on top
+        signals.sort(
+            key=lambda s: (
+                s.side == "SELL",
+                s.metadata.get("wallet_convergence", 0) > 0,
+                s.confidence,
+            ),
+            reverse=True,
+        )
+        # Prevent excessive seen-sig memory growth
+        if len(self._seen_signatures) > 2000:
+            self._seen_signatures = set(list(self._seen_signatures)[-1000:])
+
+        return signals[:10], wallet_events

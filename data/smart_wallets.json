@@ -1,0 +1,47 @@
+{
+  "description": "Live-mined active Solana meme-coin trader wallets (vetted via Helius Enhanced TXs). Replace/prune regularly based on realized PnL.",
+  "wallets": [
+    {
+      "address": "5NSJuqu1WgmpFL6qpBsqne6Yt1hGWFvcsv9wUsNbY2yR",
+      "label": "Mined Alpha SOLC #2",
+      "weight": 1.3,
+      "enabled": true,
+      "notes": "Live-mined from $SOLC ($99,228 LP) via Helius: 15/15 swaps across 30 tokens (29B/27S)"
+    },
+    {
+      "address": "2ktkgK56C9555jY4a1Ua8F4HxQ5vH5wmUEQTK1kQtiJo",
+      "label": "Mined Alpha SOLC #1",
+      "weight": 1.3,
+      "enabled": true,
+      "notes": "Live-mined from $SOLC ($99,228 LP) via Helius: 14/15 swaps across 6 tokens (7B/7S)"
+    },
+    {
+      "address": "41xqFcw6vXW4wfoFNVWASmAaYkHejyKfUPCyu2xAojXc",
+      "label": "Mined Alpha SOLC #3",
+      "weight": 1.3,
+      "enabled": true,
+      "notes": "Live-mined from $SOLC ($99,228 LP) via Helius: 12/15 swaps across 6 tokens (7B/5S)"
+    },
+    {
+      "address": "CszyZstfiEudqFBLorCCAeGg9Nvah26RETYfFimFqDhb",
+      "label": "Mined Alpha SOLC #4",
+      "weight": 1.1,
+      "enabled": true,
+      "notes": "Live-mined from $SOLC ($99,228 LP) via Helius: 14/15 swaps across 3 tokens (5B/1S)"
+    },
+    {
+      "address": "B7R7QzRPY8aoiPRzrnGFbfFhEDBJiLPpDQ8635mQ7s8s",
+      "label": "Mined Alpha ZOGE #5",
+      "weight": 1.1,
+      "enabled": true,
+      "notes": "Live-mined from $ZOGE ($92,995 LP) via Helius: 14/15 swaps across 3 tokens (10B/10S)"
+    },
+    {
+      "address": "3gg47FwcL9TfS3CViVRzqnF9KFSh3qDKfjjFSRVCnQFd",
+      "label": "Mined Alpha three #6",
+      "weight": 1.1,
+      "enabled": true,
+      "notes": "Live-mined from $three ($144,014 LP) via Helius: 11/15 swaps across 3 tokens (8B/8S)"
+    }
+  ]
+}

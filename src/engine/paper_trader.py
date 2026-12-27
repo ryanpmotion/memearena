@@ -1,0 +1,850 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from src.config import AppConfig, CONFIG
+from src.market.live_data import LiveMarketClient
+from src.models import StrategySignal
+from src.risk.guardrails import RiskGuardrails
+from src.strategies.mean_reversion import MeanReversionStrategy
+from src.strategies.smart_money import SmartMoneyStrategy
+
+STRATEGIES = ("mean_reversion", "smart_money")
+
+
+class PaperTradingEngine:
+    """Real-time dual-strategy paper trading arena with SQLite persistence."""
+
+    def __init__(self, config: AppConfig = CONFIG) -> None:
+        self.cfg = config
+        self.db_path: Path = config.db_path
+        self.guardrails = RiskGuardrails(config.risk)
+        self.market = LiveMarketClient()
+        self.rival_strategy = MeanReversionStrategy(self.market)
+        self.smart_strategy = SmartMoneyStrategy(
+            self.market,
+            wallets_path=config.wallets_path,
+            solana_rpc_url=config.solana_rpc_url,
+            helius_api_key=config.helius_api_key,
+        )
+        self.running = True
+        self.global_kill_switch = False
+        self.strategy_paused: dict[str, bool] = {s: False for s in STRATEGIES}
+        self.last_cycle_ts = 0.0
+        self.last_cycle_duration_ms = 0
+        self.cycle_count = 0
+        self.last_error = ""
+        self._lock = asyncio.Lock()
+        self._init_db()
+
+    def _conn(self) -> sqlite3.Connection:
+        c = sqlite3.connect(self.db_path)
+        c.row_factory = sqlite3.Row
+        return c
+
+    def _today_key(self) -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    def _init_db(self) -> None:
+        with self._conn() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS portfolios (
+                    strategy TEXT PRIMARY KEY,
+                    cash_usd REAL NOT NULL,
+                    starting_bankroll_usd REAL NOT NULL,
+                    day_key TEXT NOT NULL,
+                    day_start_equity_usd REAL NOT NULL,
+                    consecutive_losses INTEGER NOT NULL DEFAULT 0,
+                    last_loss_ts REAL NOT NULL DEFAULT 0.0,
+                    realized_pnl_usd REAL NOT NULL DEFAULT 0.0,
+                    total_fees_usd REAL NOT NULL DEFAULT 0.0
+                );
+
+                CREATE TABLE IF NOT EXISTS positions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    strategy TEXT NOT NULL,
+                    mint TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    qty REAL NOT NULL,
+                    entry_price REAL NOT NULL,
+                    entry_value_usd REAL NOT NULL,
+                    current_price REAL NOT NULL,
+                    current_value_usd REAL NOT NULL,
+                    peak_price REAL NOT NULL,
+                    entry_ts REAL NOT NULL,
+                    entry_reason TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    UNIQUE(strategy, mint)
+                );
+
+                CREATE TABLE IF NOT EXISTS trades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    strategy TEXT NOT NULL,
+                    mint TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    qty REAL NOT NULL,
+                    price REAL NOT NULL,
+                    gross_usd REAL NOT NULL,
+                    fee_usd REAL NOT NULL,
+                    slippage_bps INTEGER NOT NULL,
+                    net_usd REAL NOT NULL,
+                    realized_pnl_usd REAL,
+                    reason TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    timestamp REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS equity_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    strategy TEXT NOT NULL,
+                    equity_usd REAL NOT NULL,
+                    cash_usd REAL NOT NULL,
+                    open_value_usd REAL NOT NULL,
+                    timestamp REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS blocked_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    strategy TEXT NOT NULL,
+                    mint TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    is_injection INTEGER NOT NULL DEFAULT 0,
+                    timestamp REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS injection_alerts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    strategy TEXT NOT NULL,
+                    mint TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    score INTEGER NOT NULL,
+                    flags_json TEXT NOT NULL,
+                    blocked INTEGER NOT NULL,
+                    preview TEXT NOT NULL,
+                    timestamp REAL NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS token_cooldowns (
+                    strategy TEXT NOT NULL,
+                    mint TEXT NOT NULL,
+                    last_trade_ts REAL NOT NULL,
+                    cooldown_seconds INTEGER NOT NULL DEFAULT 3600,
+                    PRIMARY KEY(strategy, mint)
+                );
+                """
+            )
+            # Safe schema migrations for existing v1 databases
+            self._ensure_column(conn, "positions", "entry_liquidity_usd", "REAL NOT NULL DEFAULT 0.0")
+            self._ensure_column(conn, "positions", "peak_liquidity_usd", "REAL NOT NULL DEFAULT 0.0")
+            self._ensure_column(conn, "positions", "entry_volume_5m_usd", "REAL NOT NULL DEFAULT 0.0")
+            self._ensure_column(conn, "positions", "breakeven_locked", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "positions", "tp1_hit", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "token_cooldowns", "cooldown_seconds", "INTEGER NOT NULL DEFAULT 3600")
+
+            now = time.time()
+            today = self._today_key()
+            for strat in STRATEGIES:
+                row = conn.execute("SELECT strategy FROM portfolios WHERE strategy=?", (strat,)).fetchone()
+                if not row:
+                    conn.execute(
+                        """
+                        INSERT INTO portfolios (
+                            strategy, cash_usd, starting_bankroll_usd, day_key,
+                            day_start_equity_usd, consecutive_losses, last_loss_ts,
+                            realized_pnl_usd, total_fees_usd
+                        ) VALUES (?, ?, ?, ?, ?, 0, 0.0, 0.0, 0.0)
+                        """,
+                        (strat, self.cfg.starting_bankroll_usd, self.cfg.starting_bankroll_usd, today, self.cfg.starting_bankroll_usd),
+                    )
+                    conn.execute(
+                        "INSERT INTO equity_snapshots (strategy, equity_usd, cash_usd, open_value_usd, timestamp) VALUES (?, ?, ?, 0.0, ?)",
+                        (strat, self.cfg.starting_bankroll_usd, self.cfg.starting_bankroll_usd, now),
+                    )
+
+    @staticmethod
+    def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+        existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+    def _compute_slippage_bps(self, trade_usd: float, liquidity_usd: float) -> int:
+        # Bigger order relative to pool liquidity -> higher simulated slippage (capped)
+        base = self.cfg.risk.base_slippage_bps
+        if liquidity_usd <= 0:
+            return self.cfg.risk.max_slippage_bps
+        impact = int((trade_usd / liquidity_usd) * 10_000 * 1.6)
+        return min(self.cfg.risk.max_slippage_bps, max(base, base + impact))
+
+    def _get_portfolio_state(self, conn: sqlite3.Connection, strategy: str) -> dict[str, Any]:
+        p = dict(conn.execute("SELECT * FROM portfolios WHERE strategy=?", (strategy,)).fetchone())
+        positions = [
+            dict(r)
+            for r in conn.execute("SELECT * FROM positions WHERE strategy=?", (strategy,)).fetchall()
+        ]
+        open_val = sum(float(pos["current_value_usd"]) for pos in positions)
+        equity = float(p["cash_usd"]) + open_val
+
+        # Daily rollover
+        today = self._today_key()
+        if p["day_key"] != today:
+            p["day_key"] = today
+            p["day_start_equity_usd"] = equity
+            conn.execute(
+                "UPDATE portfolios SET day_key=?, day_start_equity_usd=? WHERE strategy=?",
+                (today, equity, strategy),
+            )
+
+        p["positions"] = positions
+        p["open_value_usd"] = open_val
+        p["equity_usd"] = equity
+        p["daily_pnl_usd"] = equity - float(p["day_start_equity_usd"])
+        return p
+
+    def _execute_buy(
+        self,
+        conn: sqlite3.Connection,
+        signal: StrategySignal,
+        size_usd: float,
+    ) -> dict[str, Any]:
+        now = time.time()
+        liq = signal.market.liquidity_usd
+        slippage_bps = self._compute_slippage_bps(size_usd, liq)
+        exec_price = signal.market.price_usd * (1.0 + slippage_bps / 10_000.0)
+        swap_fee = size_usd * (self.cfg.risk.swap_fee_bps / 10_000.0)
+        net_fee = round(swap_fee + self.cfg.risk.solana_network_fee_usd, 4)
+        effective_spend = max(0.0, size_usd - net_fee)
+        qty = effective_spend / exec_price if exec_price > 0 else 0.0
+
+        # Double-check cash cannot ever go negative
+        p = self._get_portfolio_state(conn, signal.strategy)
+        if size_usd > p["cash_usd"] or qty <= 0:
+            raise ValueError("Insufficient cash guard triggered at execution layer")
+
+        new_cash = round(p["cash_usd"] - size_usd, 6)
+        conn.execute(
+            "UPDATE portfolios SET cash_usd=?, total_fees_usd=total_fees_usd+? WHERE strategy=?",
+            (new_cash, net_fee, signal.strategy),
+        )
+        conn.execute(
+            """
+            INSERT INTO positions (
+                strategy, mint, symbol, name, qty, entry_price, entry_value_usd,
+                current_price, current_value_usd, peak_price, entry_ts, entry_reason, source, url,
+                entry_liquidity_usd, peak_liquidity_usd, entry_volume_5m_usd, breakeven_locked, tp1_hit
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
+            """,
+            (
+                signal.strategy,
+                signal.mint,
+                signal.symbol,
+                signal.name,
+                qty,
+                exec_price,
+                size_usd,
+                signal.market.price_usd,
+                qty * signal.market.price_usd,
+                max(exec_price, signal.market.price_usd),
+                now,
+                signal.reason,
+                signal.source,
+                signal.market.url,
+                liq,
+                liq,
+                signal.market.volume_5m_usd,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO trades (
+                strategy, mint, symbol, side, qty, price, gross_usd, fee_usd,
+                slippage_bps, net_usd, realized_pnl_usd, reason, source, timestamp
+            ) VALUES (?, ?, ?, 'BUY', ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+            """,
+            (
+                signal.strategy,
+                signal.mint,
+                signal.symbol,
+                qty,
+                exec_price,
+                size_usd,
+                net_fee,
+                slippage_bps,
+                effective_spend,
+                signal.reason,
+                signal.source,
+                now,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO token_cooldowns (strategy, mint, last_trade_ts)
+            VALUES (?, ?, ?)
+            ON CONFLICT(strategy, mint) DO UPDATE SET last_trade_ts=excluded.last_trade_ts
+            """,
+            (signal.strategy, signal.mint, now),
+        )
+        return {"symbol": signal.symbol, "size_usd": size_usd, "price": exec_price, "fee_usd": net_fee}
+
+    def _execute_partial_sell(
+        self,
+        conn: sqlite3.Connection,
+        pos: dict[str, Any],
+        sell_fraction: float,
+        market_price: float,
+        liquidity_usd: float,
+        reason: str,
+        source: str,
+    ) -> dict[str, Any]:
+        """Scale out a portion of a winning position (e.g. 50% at TP1) and lock breakeven stop."""
+        now = time.time()
+        sell_fraction = max(0.1, min(0.9, sell_fraction))
+        total_qty = float(pos["qty"])
+        sell_qty = total_qty * sell_fraction
+        rem_qty = total_qty - sell_qty
+        entry_val_sold = float(pos["entry_value_usd"]) * sell_fraction
+        entry_val_rem = float(pos["entry_value_usd"]) - entry_val_sold
+
+        gross_est = sell_qty * market_price
+        slippage_bps = self._compute_slippage_bps(gross_est, liquidity_usd)
+        exec_price = market_price * (1.0 - slippage_bps / 10_000.0)
+        gross_usd = sell_qty * exec_price
+        swap_fee = gross_usd * (self.cfg.risk.swap_fee_bps / 10_000.0)
+        net_fee = round(swap_fee + self.cfg.risk.solana_network_fee_usd, 4)
+        net_proceeds = max(0.0, gross_usd - net_fee)
+        realized_pnl = net_proceeds - entry_val_sold
+
+        p = conn.execute("SELECT * FROM portfolios WHERE strategy=?", (pos["strategy"],)).fetchone()
+        new_cash = round(float(p["cash_usd"]) + net_proceeds, 6)
+        conn.execute(
+            """
+            UPDATE portfolios
+            SET cash_usd=?, realized_pnl_usd=realized_pnl_usd+?, total_fees_usd=total_fees_usd+?,
+                consecutive_losses=0
+            WHERE strategy=?
+            """,
+            (new_cash, realized_pnl, net_fee, pos["strategy"]),
+        )
+        conn.execute(
+            """
+            UPDATE positions
+            SET qty=?, entry_value_usd=?, current_value_usd=?, breakeven_locked=1, tp1_hit=1
+            WHERE id=?
+            """,
+            (rem_qty, entry_val_rem, rem_qty * market_price, pos["id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO trades (
+                strategy, mint, symbol, side, qty, price, gross_usd, fee_usd,
+                slippage_bps, net_usd, realized_pnl_usd, reason, source, timestamp
+            ) VALUES (?, ?, ?, 'SELL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pos["strategy"],
+                pos["mint"],
+                pos["symbol"],
+                sell_qty,
+                exec_price,
+                gross_usd,
+                net_fee,
+                slippage_bps,
+                net_proceeds,
+                realized_pnl,
+                reason,
+                source,
+                now,
+            ),
+        )
+        return {"symbol": pos["symbol"], "pnl_usd": round(realized_pnl, 4), "reason": reason}
+
+    def _execute_sell(
+        self,
+        conn: sqlite3.Connection,
+        pos: dict[str, Any],
+        market_price: float,
+        liquidity_usd: float,
+        reason: str,
+        source: str,
+    ) -> dict[str, Any]:
+        now = time.time()
+        qty = float(pos["qty"])
+        gross_est = qty * market_price
+        slippage_bps = self._compute_slippage_bps(gross_est, liquidity_usd)
+        exec_price = market_price * (1.0 - slippage_bps / 10_000.0)
+        gross_usd = qty * exec_price
+        swap_fee = gross_usd * (self.cfg.risk.swap_fee_bps / 10_000.0)
+        net_fee = round(swap_fee + self.cfg.risk.solana_network_fee_usd, 4)
+        net_proceeds = max(0.0, gross_usd - net_fee)
+        realized_pnl = net_proceeds - float(pos["entry_value_usd"])
+
+        p = conn.execute("SELECT * FROM portfolios WHERE strategy=?", (pos["strategy"],)).fetchone()
+        new_cash = round(float(p["cash_usd"]) + net_proceeds, 6)
+        consec_losses = int(p["consecutive_losses"])
+        last_loss_ts = float(p["last_loss_ts"])
+        if realized_pnl < 0:
+            consec_losses += 1
+            last_loss_ts = now
+        else:
+            consec_losses = 0
+
+        conn.execute(
+            """
+            UPDATE portfolios
+            SET cash_usd=?, realized_pnl_usd=realized_pnl_usd+?, total_fees_usd=total_fees_usd+?,
+                consecutive_losses=?, last_loss_ts=?
+            WHERE strategy=?
+            """,
+            (new_cash, realized_pnl, net_fee, consec_losses, last_loss_ts, pos["strategy"]),
+        )
+        conn.execute("DELETE FROM positions WHERE id=?", (pos["id"],))
+        conn.execute(
+            """
+            INSERT INTO trades (
+                strategy, mint, symbol, side, qty, price, gross_usd, fee_usd,
+                slippage_bps, net_usd, realized_pnl_usd, reason, source, timestamp
+            ) VALUES (?, ?, ?, 'SELL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pos["strategy"],
+                pos["mint"],
+                pos["symbol"],
+                qty,
+                exec_price,
+                gross_usd,
+                net_fee,
+                slippage_bps,
+                net_proceeds,
+                realized_pnl,
+                reason,
+                source,
+                now,
+            ),
+        )
+        # Asymmetric cooldowns: 24h rug blacklist, 3h stop-loss lockout, 1h standard
+        if "LIQUIDITY_DROP" in reason:
+            cd_secs = self.cfg.risk.rug_blacklist_seconds
+        elif "STOP_LOSS" in reason:
+            cd_secs = self.cfg.risk.stop_loss_cooldown_seconds
+        else:
+            cd_secs = self.cfg.risk.token_cooldown_seconds
+
+        conn.execute(
+            """
+            INSERT INTO token_cooldowns (strategy, mint, last_trade_ts, cooldown_seconds)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(strategy, mint) DO UPDATE SET last_trade_ts=excluded.last_trade_ts, cooldown_seconds=excluded.cooldown_seconds
+            """,
+            (pos["strategy"], pos["mint"], now, cd_secs),
+        )
+        return {"symbol": pos["symbol"], "pnl_usd": round(realized_pnl, 4), "reason": reason}
+
+    def _record_blocked(
+        self,
+        conn: sqlite3.Connection,
+        strategy: str,
+        mint: str,
+        symbol: str,
+        reason: str,
+        source: str,
+        is_injection: bool = False,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO blocked_events (strategy, mint, symbol, reason, source, is_injection, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (strategy, mint, symbol, reason[:300], source[:80], 1 if is_injection else 0, time.time()),
+        )
+
+    def _record_injection_alert(self, conn: sqlite3.Connection, alert: dict[str, Any]) -> None:
+        conn.execute(
+            """
+            INSERT INTO injection_alerts (strategy, mint, symbol, score, flags_json, blocked, preview, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                alert["strategy"],
+                alert["mint"],
+                alert["symbol"],
+                int(alert["score"]),
+                json.dumps(alert.get("flags") or []),
+                1 if alert.get("blocked") else 0,
+                str(alert.get("preview") or "")[:240],
+                float(alert.get("timestamp") or time.time()),
+            ),
+        )
+
+    async def run_exit_monitor(self) -> int:
+        """Fast lightweight exit-only monitor (runs every ~8s) to cut stop-loss gap risk."""
+        if self._lock.locked():
+            return 0
+        async with self._lock:
+            return await self._mark_to_market_and_exits(set())
+
+    async def _mark_to_market_and_exits(self, smart_sell_mints: set[str]) -> int:
+        with self._conn() as conn:
+            positions = [dict(r) for r in conn.execute("SELECT * FROM positions").fetchall()]
+        if not positions:
+            return 0
+
+        mints = list({p["mint"] for p in positions})
+        market_map = await self.market.fetch_tokens_market_data(mints)
+        now = time.time()
+        rc = self.cfg.risk
+        actions = 0
+
+        with self._conn() as conn:
+            for pos in positions:
+                mkt = market_map.get(pos["mint"])
+                price = mkt.price_usd if mkt and mkt.price_usd > 0 else float(pos["current_price"])
+                liq = mkt.liquidity_usd if mkt and mkt.liquidity_usd > 0 else float(pos.get("peak_liquidity_usd") or 15_000.0)
+                peak = max(float(pos["peak_price"]), price)
+                peak_liq = max(float(pos.get("peak_liquidity_usd") or 0.0), liq)
+                entry_vol5 = float(pos.get("entry_volume_5m_usd") or 0.0)
+                breakeven_locked = bool(pos.get("breakeven_locked", 0))
+                tp1_hit = bool(pos.get("tp1_hit", 0))
+                curr_val = float(pos["qty"]) * price
+
+                entry_price = float(pos["entry_price"])
+                pnl_pct = (price - entry_price) / entry_price if entry_price > 0 else 0.0
+                peak_pnl_pct = (peak - entry_price) / entry_price if entry_price > 0 else 0.0
+                drawdown_from_peak = (peak - price) / peak if peak > 0 else 0.0
+                liq_drop_pct = ((peak_liq - liq) / peak_liq) if peak_liq > 0 else 0.0
+                age_min = (now - float(pos["entry_ts"])) / 60.0
+
+                # Automatically arm breakeven stop lock once +22% reached
+                if not breakeven_locked and peak_pnl_pct >= rc.breakeven_activation_pct:
+                    breakeven_locked = True
+
+                conn.execute(
+                    """
+                    UPDATE positions
+                    SET current_price=?, current_value_usd=?, peak_price=?, peak_liquidity_usd=?, breakeven_locked=?
+                    WHERE id=?
+                    """,
+                    (price, curr_val, peak, peak_liq, 1 if breakeven_locked else 0, pos["id"]),
+                )
+
+                # 1. Emergency Liquidity-Drop / Rug Guard (highest priority)
+                if peak_liq >= 10_000.0 and mkt is not None and liq_drop_pct >= rc.liquidity_drop_exit_pct:
+                    self._execute_sell(
+                        conn,
+                        pos,
+                        price,
+                        liq,
+                        f"LIQUIDITY_DROP_EXIT (LP -{liq_drop_pct*100:.1f}%, {pnl_pct*100:+.1f}%)",
+                        "rug_guard",
+                    )
+                    actions += 1
+                    continue
+
+                # 2. Partial Take-Profit TP1 (sell 50% at +40%, keep 50% moonbag with breakeven stop)
+                if not tp1_hit and pnl_pct >= rc.partial_tp1_pct:
+                    self._execute_partial_sell(
+                        conn,
+                        pos,
+                        rc.partial_tp1_sell_fraction,
+                        price,
+                        liq,
+                        f"PARTIAL_TP1 (+{pnl_pct*100:.1f}%, sold {int(rc.partial_tp1_sell_fraction*100)}%)",
+                        "exit_guardrail",
+                    )
+                    actions += 1
+                    continue
+
+                # 3. Full exit checks (Breakeven Lock, Hard Stop, TP2 2x, Trailing Stop, Stall Exit, Time Stop)
+                exit_reason = ""
+                if pnl_pct <= -rc.stop_loss_pct:
+                    exit_reason = f"STOP_LOSS ({pnl_pct*100:.1f}%)"
+                elif breakeven_locked and pnl_pct <= rc.breakeven_buffer_pct:
+                    exit_reason = f"BREAKEVEN_STOP (locked +{rc.breakeven_buffer_pct*100:.0f}%, exit {pnl_pct*100:+.1f}%)"
+                elif pnl_pct >= rc.take_profit_pct:
+                    exit_reason = f"TAKE_PROFIT_2X (+{pnl_pct*100:.1f}%)"
+                elif (
+                    peak_pnl_pct >= rc.trailing_stop_activation_pct
+                    and drawdown_from_peak >= rc.trailing_stop_distance_pct
+                ):
+                    exit_reason = (
+                        f"TRAILING_STOP (peak +{peak_pnl_pct*100:.1f}%, "
+                        f"exit {pnl_pct*100:+.1f}%)"
+                    )
+                elif (
+                    age_min >= rc.stall_exit_minutes
+                    and pnl_pct < rc.stall_max_pnl_pct
+                    and mkt is not None
+                    and entry_vol5 > 0
+                    and (mkt.volume_5m_usd / entry_vol5) <= rc.stall_volume_decay_ratio
+                ):
+                    exit_reason = f"STALL_EXIT ({age_min:.0f}m flat, vol decayed, {pnl_pct*100:+.1f}%)"
+                elif age_min >= rc.max_hold_minutes:
+                    exit_reason = f"TIME_STOP ({age_min:.0f}m held, {pnl_pct*100:+.1f}%)"
+                elif pos["strategy"] == "smart_money" and pos["mint"] in smart_sell_mints:
+                    exit_reason = f"SMART_WALLET_EXIT ({pnl_pct*100:+.1f}%)"
+
+                if exit_reason:
+                    self._execute_sell(conn, pos, price, liq, exit_reason, "exit_guardrail")
+                    actions += 1
+        return actions
+
+    async def _process_buy_signal(self, signal: StrategySignal) -> None:
+        if self.strategy_paused.get(signal.strategy, False):
+            return
+        rug_report = await self.market.fetch_rugcheck(signal.mint)
+        with self._conn() as conn:
+            p = self._get_portfolio_state(conn, signal.strategy)
+            cd_row = conn.execute(
+                "SELECT last_trade_ts, cooldown_seconds FROM token_cooldowns WHERE strategy=? AND mint=?",
+                (signal.strategy, signal.mint),
+            ).fetchone()
+            last_trade_ts = float(cd_row["last_trade_ts"]) if cd_row else None
+            cd_override = int(cd_row["cooldown_seconds"]) if cd_row and cd_row["cooldown_seconds"] else None
+
+            decision = self.guardrails.evaluate_buy(
+                signal=signal,
+                equity_usd=p["equity_usd"],
+                cash_usd=p["cash_usd"],
+                open_positions=p["positions"],
+                daily_pnl_usd=p["daily_pnl_usd"],
+                day_start_equity_usd=p["day_start_equity_usd"],
+                consecutive_losses=int(p["consecutive_losses"]),
+                last_loss_ts=float(p["last_loss_ts"]),
+                last_token_trade_ts=last_trade_ts,
+                rug_report=rug_report,
+                kill_switch_active=self.global_kill_switch,
+                token_cooldown_override_seconds=cd_override,
+            )
+
+            if decision.approved:
+                self._execute_buy(conn, signal, decision.adjusted_size_usd)
+            else:
+                reason_str = " | ".join(decision.reasons[:3])
+                is_inj = not decision.checks.get("injection_shield_pass", True)
+                self._record_blocked(
+                    conn,
+                    signal.strategy,
+                    signal.mint,
+                    signal.symbol,
+                    reason_str,
+                    signal.source,
+                    is_injection=is_inj,
+                )
+
+    async def run_cycle(self) -> dict[str, Any]:
+        if self._lock.locked():
+            return {"status": "busy"}
+        async with self._lock:
+            t0 = time.monotonic()
+            self.last_error = ""
+            try:
+                social_task = self.rival_strategy.scan()
+                smart_task = self.smart_strategy.scan()
+                (rival_signals, inj_alerts), (smart_signals, _wallet_evts) = await asyncio.gather(
+                    social_task, smart_task
+                )
+
+                smart_sell_mints = {s.mint for s in smart_signals if s.side == "SELL"}
+                await self._mark_to_market_and_exits(smart_sell_mints)
+
+                if inj_alerts:
+                    with self._conn() as conn:
+                        for al in inj_alerts:
+                            self._record_injection_alert(conn, al)
+
+                # Evaluate BUY signals through identical hard guardrails
+                if not self.global_kill_switch:
+                    for sig in rival_signals:
+                        if sig.side == "BUY":
+                            await self._process_buy_signal(sig)
+                    for sig in smart_signals:
+                        if sig.side == "BUY":
+                            await self._process_buy_signal(sig)
+
+                # Save equity snapshots for both strategies
+                now = time.time()
+                with self._conn() as conn:
+                    for strat in STRATEGIES:
+                        p = self._get_portfolio_state(conn, strat)
+                        conn.execute(
+                            "INSERT INTO equity_snapshots (strategy, equity_usd, cash_usd, open_value_usd, timestamp) VALUES (?, ?, ?, ?, ?)",
+                            (strat, round(p["equity_usd"], 4), round(p["cash_usd"], 4), round(p["open_value_usd"], 4), now),
+                        )
+
+                self.cycle_count += 1
+                self.last_cycle_ts = now
+                self.last_cycle_duration_ms = int((time.monotonic() - t0) * 1000)
+                return {
+                    "status": "ok",
+                    "cycle": self.cycle_count,
+                    "mean_reversion_signals": len(rival_signals),
+                    "smart_signals": len(smart_signals),
+                    "duration_ms": self.last_cycle_duration_ms,
+                }
+            except Exception as exc:
+                self.last_error = str(exc)[:240]
+                return {"status": "error", "error": self.last_error}
+
+    def close_all_positions(self, strategy: str | None = None) -> int:
+        with self._conn() as conn:
+            if strategy:
+                rows = conn.execute("SELECT * FROM positions WHERE strategy=?", (strategy,)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM positions").fetchall()
+            count = 0
+            for r in rows:
+                pos = dict(r)
+                self._execute_sell(
+                    conn,
+                    pos,
+                    float(pos["current_price"]),
+                    25_000.0,
+                    "MANUAL_KILL_CLOSE",
+                    "user_kill_switch",
+                )
+                count += 1
+            return count
+
+    def get_snapshot(self) -> dict[str, Any]:
+        with self._conn() as conn:
+            strategies_out: dict[str, Any] = {}
+            for strat in STRATEGIES:
+                p = self._get_portfolio_state(conn, strat)
+                sells = conn.execute(
+                    "SELECT realized_pnl_usd FROM trades WHERE strategy=? AND side='SELL'",
+                    (strat,),
+                ).fetchall()
+                pnl_list = [float(r["realized_pnl_usd"] or 0.0) for r in sells]
+                win_pnls = [x for x in pnl_list if x > 0]
+                loss_pnls = [abs(x) for x in pnl_list if x <= 0]
+                wins = len(win_pnls)
+                total_closed = len(pnl_list)
+                win_rate = round((wins / total_closed) * 100.0, 1) if total_closed else 0.0
+                gross_win = sum(win_pnls)
+                gross_loss = sum(loss_pnls)
+                avg_win = round(gross_win / len(win_pnls), 2) if win_pnls else 0.0
+                avg_loss = round(gross_loss / len(loss_pnls), 2) if loss_pnls else 0.0
+                profit_factor = round(gross_win / gross_loss, 2) if gross_loss > 0 else (round(gross_win, 2) if gross_win > 0 else 0.0)
+                reward_risk = round(avg_win / avg_loss, 2) if avg_loss > 0 else 0.0
+                expectancy_usd = round(sum(pnl_list) / total_closed, 3) if total_closed else 0.0
+
+                snaps = conn.execute(
+                    "SELECT equity_usd, timestamp FROM equity_snapshots WHERE strategy=? ORDER BY id DESC LIMIT 120",
+                    (strat,),
+                ).fetchall()
+                snaps = list(reversed(snaps))
+                peak = 0.0
+                max_dd = 0.0
+                for s in snaps:
+                    eq = float(s["equity_usd"])
+                    peak = max(peak, eq)
+                    if peak > 0:
+                        max_dd = max(max_dd, (peak - eq) / peak * 100.0)
+
+                blocked_cnt = conn.execute(
+                    "SELECT COUNT(*) AS c FROM blocked_events WHERE strategy=?", (strat,)
+                ).fetchone()["c"]
+                inj_cnt = conn.execute(
+                    "SELECT COUNT(*) AS c FROM blocked_events WHERE strategy=? AND is_injection=1",
+                    (strat,),
+                ).fetchone()["c"]
+
+                strategies_out[strat] = {
+                    "strategy": strat,
+                    "paused": self.strategy_paused.get(strat, False),
+                    "starting_bankroll_usd": round(float(p["starting_bankroll_usd"]), 2),
+                    "equity_usd": round(float(p["equity_usd"]), 2),
+                    "cash_usd": round(float(p["cash_usd"]), 2),
+                    "open_value_usd": round(float(p["open_value_usd"]), 2),
+                    "exposure_pct": round((p["open_value_usd"] / max(p["equity_usd"], 0.01)) * 100.0, 1),
+                    "total_pnl_usd": round(float(p["equity_usd"] - p["starting_bankroll_usd"]), 2),
+                    "total_pnl_pct": round(((p["equity_usd"] - p["starting_bankroll_usd"]) / max(p["starting_bankroll_usd"], 0.01)) * 100.0, 2),
+                    "realized_pnl_usd": round(float(p["realized_pnl_usd"]), 2),
+                    "daily_pnl_usd": round(float(p["daily_pnl_usd"]), 2),
+                    "total_fees_usd": round(float(p["total_fees_usd"]), 2),
+                    "consecutive_losses": int(p["consecutive_losses"]),
+                    "open_positions_count": len(p["positions"]),
+                    "closed_trades": total_closed,
+                    "win_rate_pct": win_rate,
+                    "profit_factor": profit_factor,
+                    "expectancy_usd": expectancy_usd,
+                    "avg_win_usd": avg_win,
+                    "avg_loss_usd": avg_loss,
+                    "reward_risk": reward_risk,
+                    "max_drawdown_pct": round(max_dd, 2),
+                    "blocked_count": blocked_cnt,
+                    "injection_blocks": inj_cnt,
+                    "equity_curve": [
+                        {"t": float(s["timestamp"]), "v": round(float(s["equity_usd"]), 2)} for s in snaps
+                    ],
+                }
+
+            positions = [dict(r) for r in conn.execute("SELECT * FROM positions ORDER BY entry_ts DESC").fetchall()]
+            trades = [dict(r) for r in conn.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 40").fetchall()]
+            blocked = [dict(r) for r in conn.execute("SELECT * FROM blocked_events ORDER BY id DESC LIMIT 40").fetchall()]
+            injections = [
+                {
+                    **dict(r),
+                    "flags": json.loads(r["flags_json"] or "[]"),
+                }
+                for r in conn.execute("SELECT * FROM injection_alerts ORDER BY id DESC LIMIT 25").fetchall()
+            ]
+
+        return {
+            "engine": {
+                "running": self.running,
+                "global_kill_switch": self.global_kill_switch,
+                "cycle_count": self.cycle_count,
+                "last_cycle_ts": self.last_cycle_ts,
+                "last_cycle_duration_ms": self.last_cycle_duration_ms,
+                "poll_interval_seconds": self.cfg.poll_interval_seconds,
+                "fast_exit_interval_seconds": self.cfg.fast_exit_interval_seconds,
+                "last_error": self.last_error,
+            },
+            "guardrails": {
+                "max_position_pct": self.cfg.risk.max_position_pct * 100,
+                "max_portfolio_exposure_pct": self.cfg.risk.max_portfolio_exposure_pct * 100,
+                "max_open_positions": self.cfg.risk.max_open_positions,
+                "daily_loss_limit_pct": self.cfg.risk.daily_loss_limit_pct * 100,
+                "stop_loss_pct": self.cfg.risk.stop_loss_pct * 100,
+                "breakeven_activation_pct": self.cfg.risk.breakeven_activation_pct * 100,
+                "breakeven_buffer_pct": self.cfg.risk.breakeven_buffer_pct * 100,
+                "partial_tp1_pct": self.cfg.risk.partial_tp1_pct * 100,
+                "take_profit_pct": self.cfg.risk.take_profit_pct * 100,
+                "trailing_stop_activation_pct": self.cfg.risk.trailing_stop_activation_pct * 100,
+                "trailing_stop_distance_pct": self.cfg.risk.trailing_stop_distance_pct * 100,
+                "liquidity_drop_exit_pct": self.cfg.risk.liquidity_drop_exit_pct * 100,
+                "stall_exit_minutes": self.cfg.risk.stall_exit_minutes,
+                "min_liquidity_usd": self.cfg.risk.min_liquidity_usd,
+                "max_rugcheck_score": self.cfg.risk.max_rugcheck_score,
+                "swap_fee_bps": self.cfg.risk.swap_fee_bps,
+                "max_slippage_bps": self.cfg.risk.max_slippage_bps,
+            },
+            "feeds": {
+                **self.market.health,
+                **self.rival_strategy.health,
+                **self.smart_strategy.health,
+            },
+            "strategies": strategies_out,
+            "positions": positions,
+            "trades": trades,
+            "blocked_events": blocked,
+            "injection_alerts": injections,
+            "wallets": self.smart_strategy.load_wallets(),
+            "recent_wallet_events": self.smart_strategy.recent_wallet_events[:15],
+        }
+
+    async def close(self) -> None:
+        await self.rival_strategy.close()
+        await self.smart_strategy.close()
+        await self.market.close()
