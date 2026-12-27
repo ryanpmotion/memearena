@@ -35,6 +35,8 @@ class MeanReversionStrategy:
             "geckoterminal": {"status": "idle", "last_ok": 0.0, "error": "", "items": 0},
             "mean_reversion_scan": {"status": "idle", "last_ok": 0.0, "error": "", "items": 0},
         }
+        # 2-cycle persistence tracker: mint -> (last_ts, last_price, streak)
+        self._confirm_state: dict[str, tuple[float, float, int]] = {}
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -133,21 +135,39 @@ class MeanReversionStrategy:
             chg_5m = mkt.price_change_5m_pct
             bs_5m = mkt.buys_5m / max(mkt.sells_5m, 1)
 
-            # Calibrated Dip-Reversal Setup:
+            # Calibrated Dip-Reversal Setup (anti-spike + anti-wash-ratio):
             # 1) Healthy 1h pullback (-40% to -4.5%)
-            # 2) Stabilizing/bouncing 5m frame (-0.5% to +30%, NOT chasing vertical tops)
-            # 3) Buyer absorption (buys_5m >= 6 and B/S >= 1.05)
+            # 2) Calm base-building 5m frame (-0.5% to +6.0%, NOT chasing +9.6% dead-cat spikes like Hedwig)
+            # 3) Realistic buyer absorption (buys_5m >= 6 and 1.05 <= B/S <= 6.0, blocks spoofed B/S=27 spikes)
             is_dip_flush = -40.0 <= chg_1h <= -4.5
-            is_stabilizing = -0.5 <= chg_5m <= 30.0
-            is_absorbed = mkt.buys_5m >= 6 and bs_5m >= 1.05
+            is_stabilizing = -0.5 <= chg_5m <= 6.0
+            is_absorbed = mkt.buys_5m >= 6 and 1.05 <= bs_5m <= 6.0
 
             if not scan_res.is_blocked and not (is_dip_flush and is_stabilizing and is_absorbed):
+                self._confirm_state.pop(mint, None)
                 continue
 
-            # Score based on flush depth sweet-spot (~-16%), buyer absorption, and LP depth
+            # 2-cycle persistence gate: avoid buying 1-candle fakeouts on a single 35s snapshot
+            if not scan_res.is_blocked:
+                prev_state = self._confirm_state.get(mint)
+                if prev_state is not None:
+                    prev_ts, prev_price, streak = prev_state
+                    gap = now - prev_ts
+                    holding = prev_price <= 0 or mkt.price_usd >= prev_price * 0.98
+                    if 0.0 <= gap <= 240.0 and holding:
+                        new_streak = streak + 1
+                    else:
+                        new_streak = 1
+                else:
+                    new_streak = 1
+                self._confirm_state[mint] = (now, mkt.price_usd, new_streak)
+                if new_streak < 2:
+                    continue
+
+            # Score based on flush depth sweet-spot (~-16%), calm base, realistic B/S, and LP depth
             flush_score = max(0.0, 1.0 - abs(chg_1h + 16.0) / 24.0)
-            bounce_score = min(1.0, max(0.0, (chg_5m + 0.5) / 10.0))
-            abs_score = min(1.0, max(0.0, (bs_5m - 0.95) / 1.2))
+            bounce_score = min(1.0, max(0.0, (chg_5m + 0.5) / 6.5))
+            abs_score = min(1.0, max(0.0, (min(bs_5m, 4.0) - 0.95) / 1.5))
             liq_score = min(1.0, mkt.liquidity_usd / 150_000.0)
 
             conf = round(
@@ -160,6 +180,9 @@ class MeanReversionStrategy:
                 ),
                 3,
             )
+            # Softly scale confidence down on thinner $50k-$100k pools (higher SL gap risk)
+            if mkt.liquidity_usd < 100_000.0:
+                conf = round(conf * 0.88, 3)
 
             if not scan_res.is_blocked and conf < 0.40:
                 continue
@@ -187,6 +210,9 @@ class MeanReversionStrategy:
                     },
                 )
             )
+
+        # Prune stale confirmation entries older than 10 minutes
+        self._confirm_state = {m: st for m, st in self._confirm_state.items() if (now - st[0]) <= 600.0}
 
         self.health["mean_reversion_scan"]["status"] = "ok"
         self.health["mean_reversion_scan"]["last_ok"] = now

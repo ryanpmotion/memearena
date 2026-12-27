@@ -15,6 +15,7 @@ import collections
 import datetime as dt
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -325,8 +326,13 @@ def analyze(
                 )
 
         # Deep trade-level checks (fees, exit mix, green-turned-red, gap-downs)
-        # Exclude open BUY ledger rows (exit_reason is None) so only closed exits are evaluated.
-        s_trades = [t for t in (trades_by_strat.get(sname) or []) if t.get("exit_reason")]
+        # state["trades"] stores SELL rows with `side=="SELL"` and `reason` (e.g. "STOP_LOSS (-28.3%)"),
+        # plus optional `exit_reason`. Ignore open BUY ledger rows.
+        s_trades = [
+            t
+            for t in (trades_by_strat.get(sname) or [])
+            if t.get("exit_reason") or str(t.get("side") or "").upper() == "SELL"
+        ]
         if s_trades:
             gross_wins = sum(float(t.get("pnl_usd") or 0.0) for t in s_trades if float(t.get("pnl_usd") or 0.0) > 0)
             if gross_wins > 0 and (fees / gross_wins) > 0.25:
@@ -344,7 +350,11 @@ def analyze(
                     f"total_fees=${fees:.2f} across {len(s_trades)} trades.",
                 )
 
-            exit_counts = collections.Counter(str(t.get("exit_reason") or "UNKNOWN") for t in s_trades)
+            def _exit_tag(t: dict[str, Any]) -> str:
+                raw = str(t.get("exit_reason") or t.get("reason") or "UNKNOWN")
+                return raw.split("(", 1)[0].strip() or "UNKNOWN"
+
+            exit_counts = collections.Counter(_exit_tag(t) for t in s_trades)
             if len(s_trades) >= 6:
                 for bad_exit in ("STALL_EXIT", "SMART_WALLET_EXIT"):
                     if exit_counts[bad_exit] / len(s_trades) >= 0.70:
@@ -366,20 +376,26 @@ def analyze(
                 ep = float(t.get("entry_price") or 0.0)
                 xp = float(t.get("exit_price") or 0.0)
                 pnl = float(t.get("pnl_usd") or 0.0)
-                pnl_p = float(t.get("pnl_pct") or 0.0)
+                raw_reason = str(t.get("exit_reason") or t.get("reason") or "")
+                pnl_p = t.get("pnl_pct")
+                if pnl_p is None:
+                    m_pct = re.search(r"([+-]?\d+(?:\.\d+)?)%", raw_reason)
+                    pnl_p = float(m_pct.group(1)) if m_pct else 0.0
+                else:
+                    pnl_p = float(pnl_p)
                 if ep > 0 and xp > ep and pnl < 0:
                     add(
                         "WARN",
                         sname,
                         f"Green price move turned negative by fees ({t.get('symbol', '?')})",
-                        f"Price {(xp/ep - 1)*100:+.1f}% but net PnL ${pnl:+.2f} ({t.get('exit_reason')}).",
+                        f"Price {(xp/ep - 1)*100:+.1f}% but net PnL ${pnl:+.2f} ({raw_reason}).",
                     )
-                if pnl_p <= -30.0:
+                if pnl_p <= -30.0 or ("STOP_LOSS" in raw_reason and pnl_p <= -26.0):
                     add(
                         "WARN",
                         sname,
                         f"Stop-loss gap-down ({t.get('symbol', '?')})",
-                        f"Exited at {pnl_p:.1f}% ({t.get('exit_reason')}), worse than -22% SL.",
+                        f"Exited at {pnl_p:.1f}% ({raw_reason}), worse than -22% SL.",
                     )
 
     # 4. Cross-strategy overlap

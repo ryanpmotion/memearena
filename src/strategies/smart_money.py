@@ -292,6 +292,11 @@ class SmartMoneyStrategy:
             mkt = market_map.get(mint)
             if not mkt:
                 continue
+            # Filter out dust / LP-reward drip transfers (< $25 USD notional when price is known)
+            if mkt.price_usd > 0:
+                total_usd = sum(float(e.get("amount") or 0.0) for e in evts) * mkt.price_usd
+                if total_usd < 25.0:
+                    continue
             if mint in desc_map and not mkt.description:
                 mkt.description = desc_map[mint]
             unique_wallets = len({e["wallet"] for e in evts})

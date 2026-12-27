@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 from src.models import TokenMarketData
+from src.strategies.mean_reversion import MeanReversionStrategy
 from src.strategies.smart_money import SmartMoneyStrategy
 from src.tools.health_check import analyze
 
@@ -111,3 +112,129 @@ def test_health_check_detects_ok_and_starvation() -> None:
     report_ok = analyze({"status": "ok", "running": True, "cycle_count": 40}, base_state, None, "http://test")
     assert report_ok["overall"] == "OK"
     assert report_ok["findings"] == []
+
+
+def test_smart_money_skips_dust_buy_transfer(tmp_path: Path) -> None:
+    market = AsyncMock()
+    market.fetch_token_boosts.return_value = []
+    market.fetch_token_profiles.return_value = []
+    market.fetch_tokens_market_data.return_value = {
+        "MINT_DUST": TokenMarketData(mint="MINT_DUST", symbol="MET", name="Meteora", price_usd=1.0, liquidity_usd=100_000.0),
+        "MINT_REAL": TokenMarketData(mint="MINT_REAL", symbol="REAL", name="RealCoin", price_usd=1.0, liquidity_usd=100_000.0),
+    }
+
+    strat = SmartMoneyStrategy(market=market, wallets_path=tmp_path / "wallets.json", helius_api_key="test")
+    strat.save_wallets([{"address": "WALLET_A", "label": "Acc", "weight": 1.0, "enabled": True}])
+    now = time.time()
+    strat._poll_wallet_helius = AsyncMock(
+        return_value=[
+            {"wallet": "WALLET_A", "label": "Acc", "mint": "MINT_DUST", "side": "BUY", "amount": 0.68, "signature": "s1", "source": "helius_swap", "timestamp": now},
+            {"wallet": "WALLET_A", "label": "Acc", "mint": "MINT_REAL", "side": "BUY", "amount": 40.0, "signature": "s2", "source": "helius_swap", "timestamp": now},
+        ]
+    )
+    sigs, _ = asyncio.run(strat.scan())
+    buy_mints = {s.mint for s in sigs if s.side == "BUY"}
+    assert "MINT_DUST" not in buy_mints
+    assert "MINT_REAL" in buy_mints
+    asyncio.run(strat.close())
+
+
+def test_mean_reversion_blocks_spike_and_requires_two_cycles() -> None:
+    async def _run() -> None:
+        market = AsyncMock()
+        mr = MeanReversionStrategy(market=market)
+        mr._fetch_geckoterminal_mints = AsyncMock(return_value=["MINT_HEDWIG", "MINT_BONK"])
+        empty_resp = AsyncMock()
+        empty_resp.status_code = 200
+        empty_resp.json = lambda: {"pairs": []}
+        mr._client.get = AsyncMock(return_value=empty_resp)
+
+        hedwig = TokenMarketData(
+            mint="MINT_HEDWIG",
+            symbol="Hedwig",
+            name="Hedwig",
+            dex_id="raydium",
+            price_usd=0.01,
+            liquidity_usd=61_746.0,
+            volume_5m_usd=18_000.0,
+            volume_1h_usd=220_000.0,
+            pair_age_minutes=120.0,
+            price_change_1h_pct=-21.2,
+            price_change_5m_pct=9.6,
+            buys_5m=27,
+            sells_5m=1,
+        )
+        bonk = TokenMarketData(
+            mint="MINT_BONK",
+            symbol="Bonk",
+            name="Bonk",
+            dex_id="orca",
+            price_usd=0.000002,
+            liquidity_usd=217_648.0,
+            volume_5m_usd=14_500.0,
+            volume_1h_usd=180_000.0,
+            pair_age_minutes=500.0,
+            price_change_1h_pct=-10.1,
+            price_change_5m_pct=0.2,
+            buys_5m=29,
+            sells_5m=20,
+        )
+        market.fetch_tokens_market_data.return_value = {"MINT_HEDWIG": hedwig, "MINT_BONK": bonk}
+
+        # Cycle 1: Hedwig rejected (spike +9.6% & B/S=27); Bonk waits for 2nd confirmation cycle
+        sigs1, _ = await mr.scan()
+        assert sigs1 == []
+
+        # Cycle 2: Bonk confirmed; Hedwig still blocked
+        sigs2, _ = await mr.scan()
+        assert [s.symbol for s in sigs2] == ["Bonk"]
+        await mr.close()
+
+    asyncio.run(_run())
+
+
+def test_health_check_parses_sell_reason_gap_down() -> None:
+    now = time.time()
+    state = {
+        "engine": {
+            "running": True,
+            "global_kill_switch": False,
+            "cycle_count": 50,
+            "last_cycle_ts": now - 5,
+            "last_cycle_duration_ms": 900,
+            "poll_interval_seconds": 35,
+            "sol_regime": {"regime": "RISK_ON", "sol_price_usd": 61.0, "sol_1h_pct": 0.5, "sol_5m_pct": 0.1},
+            "last_error": "",
+        },
+        "feeds": {
+            name: {"status": "ok", "last_ok": now - 5, "error": ""}
+            for name in ("dexscreener", "rugcheck", "geckoterminal", "mean_reversion_scan", "helius")
+        },
+        "strategies": {
+            "mean_reversion": {
+                "equity_usd": 97.8,
+                "total_pnl_pct": -2.2,
+                "total_pnl_usd": -2.2,
+                "closed_trades": 1,
+                "open_positions_count": 1,
+                "blocked_count": 2,
+                "total_fees_usd": 0.08,
+                "win_rate_pct": 0.0,
+                "profit_factor": 0.0,
+                "expectancy_usd": -2.2,
+                "max_drawdown_pct": 2.2,
+                "consecutive_losses": 1,
+                "paused": False,
+            }
+        },
+        "positions": [],
+        "trades": [
+            {"strategy": "mean_reversion", "side": "SELL", "symbol": "Hedwig", "reason": "STOP_LOSS (-28.3%)", "fee_usd": 0.023}
+        ],
+        "blocked_events": [],
+        "injection_alerts": [],
+        "wallets": [],
+        "recent_wallet_events": [],
+    }
+    report = analyze({"status": "ok", "running": True, "cycle_count": 50}, state, None, "http://test")
+    assert any("Stop-loss gap-down (Hedwig)" in f["title"] for f in report["findings"])
