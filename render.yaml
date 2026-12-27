@@ -19,5 +19,9 @@ services:
         sync: false
       - key: SOLANA_RPC_URL
         sync: false
+      - key: STATE_REPO
+        value: ryanpmotion/memearena
+      - key: GITHUB_STATE_TOKEN
+        sync: false
       - key: X_BEARER_TOKEN
         sync: false

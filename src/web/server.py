@@ -11,12 +11,16 @@ from pydantic import BaseModel, Field
 
 from src.config import CONFIG
 from src.engine.paper_trader import PaperTradingEngine
+from src.engine.state_sync import backup_db_to_github, is_sync_configured, restore_db_from_github
 from src.security.sanitizer import sanitize_untrusted_text
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+# Restore persisted SQLite DB from GitHub `state` branch BEFORE opening engine
+restore_db_from_github(CONFIG.db_path)
 engine = PaperTradingEngine(CONFIG)
 _bg_task: asyncio.Task[None] | None = None
 _exit_task: asyncio.Task[None] | None = None
+_sync_task: asyncio.Task[None] | None = None
 
 
 async def _poll_loop() -> None:
@@ -43,18 +47,33 @@ async def _fast_exit_loop() -> None:
         await asyncio.sleep(CONFIG.fast_exit_interval_seconds)
 
 
+async def _state_sync_loop() -> None:
+    """Persist SQLite DB every 5 min to GitHub `state` branch (free persistent storage)."""
+    if not is_sync_configured():
+        return
+    await asyncio.sleep(60.0)
+    while True:
+        try:
+            await asyncio.to_thread(backup_db_to_github, CONFIG.db_path)
+        except Exception:
+            pass
+        await asyncio.sleep(300.0)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _bg_task, _exit_task
+    global _bg_task, _exit_task, _sync_task
     _bg_task = asyncio.create_task(_poll_loop())
     _exit_task = asyncio.create_task(_fast_exit_loop())
+    _sync_task = asyncio.create_task(_state_sync_loop())
     try:
         yield
     finally:
-        if _bg_task:
-            _bg_task.cancel()
-        if _exit_task:
-            _exit_task.cancel()
+        for t in (_bg_task, _exit_task, _sync_task):
+            if t:
+                t.cancel()
+        if is_sync_configured():
+            await asyncio.to_thread(backup_db_to_github, CONFIG.db_path)
         await engine.close()
 
 
