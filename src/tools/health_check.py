@@ -325,7 +325,8 @@ def analyze(
                 )
 
         # Deep trade-level checks (fees, exit mix, green-turned-red, gap-downs)
-        s_trades = trades_by_strat.get(sname) or []
+        # Exclude open BUY ledger rows (exit_reason is None) so only closed exits are evaluated.
+        s_trades = [t for t in (trades_by_strat.get(sname) or []) if t.get("exit_reason")]
         if s_trades:
             gross_wins = sum(float(t.get("pnl_usd") or 0.0) for t in s_trades if float(t.get("pnl_usd") or 0.0) > 0)
             if gross_wins > 0 and (fees / gross_wins) > 0.25:

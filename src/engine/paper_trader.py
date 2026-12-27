@@ -40,6 +40,7 @@ class PaperTradingEngine:
         self.last_cycle_duration_ms = 0
         self.cycle_count = 0
         self.last_error = ""
+        self._rug_reject_cache: dict[str, float] = {}
         self.sol_regime: dict[str, Any] = {"regime": "UNKNOWN", "sol_1h_pct": 0.0, "sol_price_usd": 0.0, "size_mult": 1.0}
         self._lock = asyncio.Lock()
         self._init_db()
@@ -611,9 +612,19 @@ class PaperTradingEngine:
     async def _process_buy_signal(self, signal: StrategySignal) -> None:
         if self.strategy_paused.get(signal.strategy, False):
             return
+        now = time.time()
+        # Skip mints that recently failed hard on-chain RugCheck safety checks (15m TTL)
+        # so we don't spam RugCheck API or duplicate blocked_events every 35s cycle.
+        if self._rug_reject_cache.get(signal.mint, 0.0) > now:
+            return
+        if len(self._rug_reject_cache) > 200:
+            self._rug_reject_cache = {m: exp for m, exp in self._rug_reject_cache.items() if exp > now}
         rug_report = await self.market.fetch_rugcheck(signal.mint)
         with self._conn() as conn:
             p = self._get_portfolio_state(conn, signal.strategy)
+            # Don't re-log ALREADY_OPEN spam every 35s cycle for tokens we already hold
+            if any(pos["mint"] == signal.mint for pos in p["positions"]):
+                return
             cd_row = conn.execute(
                 "SELECT last_trade_ts, cooldown_seconds FROM token_cooldowns WHERE strategy=? AND mint=?",
                 (signal.strategy, signal.mint),
@@ -641,6 +652,16 @@ class PaperTradingEngine:
                 self._execute_buy(conn, signal, decision.adjusted_size_usd)
             else:
                 reason_str = " | ".join(decision.reasons[:3])
+                hard_rug_tags = (
+                    "BLOCKED_RUG_SCORE",
+                    "BLOCKED_TOP10_CONCENTRATION",
+                    "BLOCKED_SINGLE_WHALE",
+                    "BLOCKED_MINT_AUTHORITY",
+                    "BLOCKED_FREEZE_AUTHORITY",
+                    "BLOCKED_RUGCHECK_RISK_LABEL",
+                )
+                if any(tag in reason_str for tag in hard_rug_tags):
+                    self._rug_reject_cache[signal.mint] = now + 900.0
                 is_inj = not decision.checks.get("injection_shield_pass", True)
                 self._record_blocked(
                     conn,

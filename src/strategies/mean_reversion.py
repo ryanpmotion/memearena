@@ -120,8 +120,11 @@ class MeanReversionStrategy:
                     }
                 )
 
-            # Skip brand-new launch noise & thin pools (aligned to RiskConfig.min_liquidity_usd)
+            # Skip brand-new launch noise, thin pools & high-fee PumpSwap/Moonshot churn
             if mkt.pair_age_minutes < 25.0 or mkt.liquidity_usd < 50_000.0:
+                continue
+            dex_lower = (mkt.dex_id or "").lower()
+            if "pump" in dex_lower or "moonshot" in dex_lower:
                 continue
             if mkt.volume_5m_usd < 2_500.0 or mkt.volume_1h_usd < 12_000.0:
                 continue
