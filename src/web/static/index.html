@@ -132,8 +132,9 @@
     <div class="card-head">
       <div class="card-title">Head-to-Head Equity Curve (Real-Time Mark-to-Market)</div>
       <div class="sub">
-        <span style="color:var(--social)">● Mean-Reversion (Dip Buyer)</span> &nbsp;&nbsp;
-        <span style="color:var(--smart)">● Smart-Money Tracker</span>
+        <span style="color:#38bdf8">● 1h RSI Swing</span> &nbsp;&nbsp;
+        <span style="color:#f59e0b">● 1h BB Reclaim</span> &nbsp;&nbsp;
+        <span style="color:#a78bfa">● Smart-Money Tracker</span>
       </div>
     </div>
     <svg id="equityChart" class="chart-wrap" viewBox="0 0 900 220" preserveAspectRatio="none"></svg>
@@ -274,18 +275,22 @@ function renderStrategyCard(id, title, s, isLead) {
   `;
 }
 
-function renderChart(socialCurve, smartCurve) {
+function renderChart(rsiCurve, bbCurve, smartCurve) {
   const svg = document.getElementById("equityChart");
-  const W = 900, H = 220, P = 28;
+  const W = 900, H = 220, P = 34;
+  const series = [
+    { data: rsiCurve || [], color: "#38bdf8" },
+    { data: bbCurve || [], color: "#f59e0b" },
+    { data: smartCurve || [], color: "#a78bfa" },
+  ];
   const allVals = [
-    ...socialCurve.map(x => x.v),
-    ...smartCurve.map(x => x.v),
+    ...series.flatMap(s => s.data.map(x => x.v)),
     100
   ];
   const minV = Math.min(...allVals) * 0.99;
   const maxV = Math.max(...allVals) * 1.01;
   const spanV = Math.max(maxV - minV, 1);
-  const maxLen = Math.max(socialCurve.length, smartCurve.length, 2);
+  const maxLen = Math.max(...series.map(s => s.data.length), 2);
 
   const mapX = i => P + (i / (maxLen - 1)) * (W - P * 2);
   const mapY = v => H - P - ((v - minV) / spanV) * (H - P * 2);
@@ -295,11 +300,10 @@ function renderChart(socialCurve, smartCurve) {
 
   svg.innerHTML = `
     <line x1="${P}" y1="${y100.toFixed(1)}" x2="${W-P}" y2="${y100.toFixed(1)}" stroke="#263044" stroke-dasharray="4 4"/>
-    <text x="6" y="${y100+4}" fill="#8ea0bd" font-size="10">$100</text>
-    <text x="6" y="${P+4}" fill="#8ea0bd" font-size="10">$${maxV.toFixed(1)}</text>
-    <text x="6" y="${H-P+4}" fill="#8ea0bd" font-size="10">$${minV.toFixed(1)}</text>
-    ${socialCurve.length ? `<path d="${toPath(socialCurve)}" fill="none" stroke="#38bdf8" stroke-width="2.5"/>` : ''}
-    ${smartCurve.length ? `<path d="${toPath(smartCurve)}" fill="none" stroke="#a78bfa" stroke-width="2.5"/>` : ''}
+    <text x="4" y="${y100+4}" fill="#8ea0bd" font-size="10">$100</text>
+    <text x="4" y="${P+4}" fill="#8ea0bd" font-size="10">$${maxV.toFixed(1)}</text>
+    <text x="4" y="${H-P+4}" fill="#8ea0bd" font-size="10">$${minV.toFixed(1)}</text>
+    ${series.map(s => s.data.length ? `<path d="${toPath(s.data)}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>` : '').join("")}
   `;
 }
 
@@ -332,7 +336,11 @@ function render(state) {
   if (rs) renderStrategyCard("rsi_swing", "1h RSI Swing Reclaim", rs, rs.equity_usd === maxEq && maxEq > 0);
   if (bb) renderStrategyCard("bb_reclaim", "1h BB Reclaim Swing", bb, bb.equity_usd === maxEq && maxEq > 0);
   if (sw) renderStrategyCard("smart_money", "Smart-Money Tracker", sw, sw.equity_usd === maxEq && maxEq > 0);
-  renderChart((rs && rs.equity_curve) || [], (sw && sw.equity_curve) || []);
+  renderChart(
+    (rs && rs.equity_curve) || [],
+    (bb && bb.equity_curve) || [],
+    (sw && sw.equity_curve) || []
+  );
 
   const g = state.guardrails;
   const fmtPct = v => Number(v).toFixed(1).replace(/\.0$/, "");
