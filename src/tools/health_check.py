@@ -195,8 +195,8 @@ def analyze(
         )
 
     # 2. Feed health checks (rugcheck is on-demand per candidate, not polled every cycle)
-    expected_ok_feeds = ("dexscreener", "rugcheck", "geckoterminal", "mean_reversion_scan", "helius")
-    periodic_feeds = {"dexscreener", "geckoterminal", "mean_reversion_scan", "helius"}
+    expected_ok_feeds = ("dexscreener", "rugcheck", "rsi_swing_scan", "bb_reclaim_scan", "helius")
+    periodic_feeds = {"dexscreener", "rsi_swing_scan", "bb_reclaim_scan", "helius"}
     for fname in expected_ok_feeds:
         finfo = feeds.get(fname)
         if not finfo:
@@ -259,7 +259,7 @@ def analyze(
         if closed == 0 and open_cnt == 0 and cycle_count >= 25:
             sev = "WARN" if blocked_cnt > 0 or regime_name == "RISK_OFF" else "CRITICAL"
             reason_hint = ""
-            if sname == "mean_reversion" and blocked_cnt <= 5:
+            if sname in ("mean_reversion", "rsi_swing", "bb_reclaim") and blocked_cnt <= 5:
                 reason_hint = " Very few candidates even reached guardrails — check scan filters (1h flush -4.5%..-40%, 5m -0.5%..+30%, B/S>=1.05, LP>=$50k)."
             elif blocked_cnt > 0:
                 reason_hint = f" {blocked_cnt} signals blocked by guardrails."

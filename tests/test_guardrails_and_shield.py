@@ -43,7 +43,7 @@ def _good_rug() -> RugCheckReport:
 def _signal(desc: str = "Fun community dog meme on Solana", conf: float = 0.85) -> StrategySignal:
     m = _good_market(desc)
     return StrategySignal(
-        strategy="mean_reversion",
+        strategy="rsi_swing",
         mint=m.mint,
         symbol=m.symbol,
         name=m.name,
@@ -208,14 +208,14 @@ def test_paper_engine_fees_slippage_and_pnl() -> None:
         with eng._conn() as conn:
             buy = eng._execute_buy(conn, sig, 8.0)
             assert buy["fee_usd"] > 0
-            p = eng._get_portfolio_state(conn, "mean_reversion")
+            p = eng._get_portfolio_state(conn, "rsi_swing")
             assert p["cash_usd"] == 92.0
             assert len(p["positions"]) == 1
             pos = p["positions"][0]
             # Simulate +60% move
             sell = eng._execute_sell(conn, pos, sig.market.price_usd * 1.6, 120_000.0, "TAKE_PROFIT", "test")
             assert sell["pnl_usd"] > 3.0
-            p2 = eng._get_portfolio_state(conn, "mean_reversion")
+            p2 = eng._get_portfolio_state(conn, "rsi_swing")
             assert p2["cash_usd"] > 103.0
             assert len(p2["positions"]) == 0
 
@@ -231,7 +231,7 @@ def test_partial_tp1_locks_breakeven_and_keeps_moonbag() -> None:
         sig = _signal()
         with eng._conn() as conn:
             eng._execute_buy(conn, sig, 8.0)
-            p = eng._get_portfolio_state(conn, "mean_reversion")
+            p = eng._get_portfolio_state(conn, "rsi_swing")
             pos = p["positions"][0]
             orig_qty = pos["qty"]
             res = eng._execute_partial_sell(
@@ -244,7 +244,7 @@ def test_partial_tp1_locks_breakeven_and_keeps_moonbag() -> None:
                 "exit_guardrail",
             )
             assert res["pnl_usd"] > 1.2
-            p2 = eng._get_portfolio_state(conn, "mean_reversion")
+            p2 = eng._get_portfolio_state(conn, "rsi_swing")
             assert len(p2["positions"]) == 1
             rem = p2["positions"][0]
             assert abs(rem["qty"] - orig_qty * 0.50) < 1e-6
@@ -263,17 +263,17 @@ def test_asymmetric_rug_and_stop_loss_cooldowns() -> None:
         sig = _signal()
         with eng._conn() as conn:
             eng._execute_buy(conn, sig, 8.0)
-            pos = eng._get_portfolio_state(conn, "mean_reversion")["positions"][0]
+            pos = eng._get_portfolio_state(conn, "rsi_swing")["positions"][0]
             eng._execute_sell(conn, pos, sig.market.price_usd * 0.5, 40_000.0, "LIQUIDITY_DROP_EXIT (LP -45%)", "rug_guard")
             cd = conn.execute(
                 "SELECT cooldown_seconds FROM token_cooldowns WHERE strategy=? AND mint=?",
-                ("mean_reversion", sig.mint),
+                ("rsi_swing", sig.mint),
             ).fetchone()
             assert cd["cooldown_seconds"] == cfg.risk.rug_blacklist_seconds
 
             # Also verify Expectancy / Profit Factor snapshot fields exist
             snap = eng.get_snapshot()
-            sm = snap["strategies"]["mean_reversion"]
+            sm = snap["strategies"]["rsi_swing"]
             assert "profit_factor" in sm
             assert "expectancy_usd" in sm
             assert "reward_risk" in sm

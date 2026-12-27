@@ -12,11 +12,13 @@ from src.config import AppConfig, CONFIG
 from src.market.live_data import LiveMarketClient
 from src.models import StrategySignal
 from src.risk.guardrails import RiskGuardrails, dex_swap_fee_bps
-from src.strategies.mean_reversion import MeanReversionStrategy
+from src.strategies.bb_reclaim import BbReclaimStrategy
+from src.strategies.ohlcv_cache import SharedOhlcv1hClient
+from src.strategies.rsi_swing import RsiSwingStrategy
 from src.strategies.smart_money import SmartMoneyStrategy
-from src.strategies.squeeze_breakout import SqueezeBreakoutStrategy
 
-STRATEGIES = ("mean_reversion", "smart_money", "squeeze_breakout")
+STRATEGIES = ("rsi_swing", "bb_reclaim", "smart_money")
+SWING_STRATEGIES = ("rsi_swing", "bb_reclaim")
 
 
 class PaperTradingEngine:
@@ -27,8 +29,9 @@ class PaperTradingEngine:
         self.db_path: Path = config.db_path
         self.guardrails = RiskGuardrails(config.risk)
         self.market = LiveMarketClient()
-        self.rival_strategy = MeanReversionStrategy(self.market)
-        self.breakout_strategy = SqueezeBreakoutStrategy(self.market)
+        self.ohlcv_1h = SharedOhlcv1hClient(cache_ttl=1200.0, pool_ttl=600.0)
+        self.rival_strategy = RsiSwingStrategy(self.market, self.ohlcv_1h)
+        self.breakout_strategy = BbReclaimStrategy(self.market, self.ohlcv_1h)
         self.smart_strategy = SmartMoneyStrategy(
             self.market,
             wallets_path=config.wallets_path,
@@ -501,7 +504,12 @@ class PaperTradingEngine:
         async with self._lock:
             return await self._mark_to_market_and_exits(set())
 
-    async def _mark_to_market_and_exits(self, smart_sell_mints: set[str]) -> int:
+    async def _mark_to_market_and_exits(
+        self,
+        smart_sell_mints: set[str],
+        signal_exit_mints: dict[str, set[str]] | None = None,
+    ) -> int:
+        signal_exit_mints = signal_exit_mints or {}
         with self._conn() as conn:
             positions = [dict(r) for r in conn.execute("SELECT * FROM positions").fetchall()]
         if not positions:
@@ -583,9 +591,18 @@ class PaperTradingEngine:
                     actions += 1
                     continue
 
-                # 3. Full exit checks (Breakeven Lock, Hard Stop, TP2 2x, Trailing Stop, Stall Exit, Time Stop)
+                # 3. Full exit checks (Swing strategies use backtest-validated SL -12% + signal exit + 36h cap)
+                is_swing = pos["strategy"] in SWING_STRATEGIES
                 exit_reason = ""
-                if pnl_pct <= -rc.stop_loss_pct:
+                if is_swing:
+                    if pnl_pct <= -0.12:
+                        exit_reason = f"STOP_LOSS ({pnl_pct*100:.1f}%)"
+                    elif pos["mint"] in signal_exit_mints.get(pos["strategy"], set()):
+                        tag = "RSI_SWING_EXIT" if pos["strategy"] == "rsi_swing" else "BB_UPPER_EXIT"
+                        exit_reason = f"{tag} ({pnl_pct*100:+.1f}%)"
+                    elif age_min >= 2160.0:  # 36h swing max hold
+                        exit_reason = f"TIME_STOP ({age_min/60.0:.1f}h held, {pnl_pct*100:+.1f}%)"
+                elif pnl_pct <= -rc.stop_loss_pct:
                     exit_reason = f"STOP_LOSS ({pnl_pct*100:.1f}%)"
                 elif breakeven_locked and pnl_pct <= rc.breakeven_buffer_pct:
                     exit_reason = f"BREAKEVEN_STOP (locked +{rc.breakeven_buffer_pct*100:.0f}%, exit {pnl_pct*100:+.1f}%)"
@@ -703,7 +720,11 @@ class PaperTradingEngine:
                 all_inj_alerts = inj_alerts + sqz_alerts
 
                 smart_sell_mints = {s.mint for s in smart_signals if s.side == "SELL"}
-                await self._mark_to_market_and_exits(smart_sell_mints)
+                signal_exit_mints = {
+                    "rsi_swing": {s.mint for s in rival_signals if s.side == "SELL"},
+                    "bb_reclaim": {s.mint for s in breakout_signals if s.side == "SELL"},
+                }
+                await self._mark_to_market_and_exits(smart_sell_mints, signal_exit_mints)
 
                 if all_inj_alerts:
                     with self._conn() as conn:
@@ -738,9 +759,9 @@ class PaperTradingEngine:
                 return {
                     "status": "ok",
                     "cycle": self.cycle_count,
-                    "mean_reversion_signals": len(rival_signals),
+                    "rsi_swing_signals": len([s for s in rival_signals if s.side == "BUY"]),
+                    "bb_reclaim_signals": len([s for s in breakout_signals if s.side == "BUY"]),
                     "smart_signals": len(smart_signals),
-                    "squeeze_breakout_signals": len(breakout_signals),
                     "duration_ms": self.last_cycle_duration_ms,
                 }
             except Exception as exc:
@@ -938,5 +959,6 @@ class PaperTradingEngine:
     async def close(self) -> None:
         await self.rival_strategy.close()
         await self.breakout_strategy.close()
+        await self.ohlcv_1h.close()
         await self.smart_strategy.close()
         await self.market.close()

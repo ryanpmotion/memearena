@@ -78,7 +78,7 @@ def test_health_check_detects_ok_and_starvation() -> None:
         },
         "feeds": {
             name: {"status": "ok", "last_ok": now - 5, "error": ""}
-            for name in ("dexscreener", "rugcheck", "geckoterminal", "mean_reversion_scan", "helius")
+            for name in ("dexscreener", "rugcheck", "rsi_swing_scan", "bb_reclaim_scan", "helius")
         },
         "strategies": {
             "mean_reversion": {
@@ -209,7 +209,7 @@ def test_health_check_parses_sell_reason_gap_down() -> None:
         },
         "feeds": {
             name: {"status": "ok", "last_ok": now - 5, "error": ""}
-            for name in ("dexscreener", "rugcheck", "geckoterminal", "mean_reversion_scan", "helius")
+            for name in ("dexscreener", "rugcheck", "rsi_swing_scan", "bb_reclaim_scan", "helius")
         },
         "strategies": {
             "mean_reversion": {
@@ -304,8 +304,8 @@ def test_health_check_does_not_flag_ondemand_rugcheck_idle_as_stale() -> None:
         "feeds": {
             "dexscreener": {"status": "ok", "last_ok": now - 5, "error": ""},
             "rugcheck": {"status": "ok", "last_ok": now - 2000, "error": ""},
-            "geckoterminal": {"status": "ok", "last_ok": now - 5, "error": ""},
-            "mean_reversion_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
+            "rsi_swing_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
+            "bb_reclaim_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
             "helius": {"status": "ok", "last_ok": now - 5, "error": ""},
         },
         "strategies": {
@@ -393,3 +393,40 @@ def test_detect_bb_kc_squeeze_breakout_and_fakeout() -> None:
     # Rejected upper wick fakeout: high volume but closes near bottom of candle -> must reject
     wick = candles + [[25 * 300, 100.0, 102.0, 99.9, 100.25, 300.0]]
     assert detect_bb_kc_squeeze(wick)["signal"] is False
+
+
+def test_evaluate_rsi_swing_entry_and_exit() -> None:
+    from src.strategies.rsi_swing import evaluate_rsi_swing
+
+    # Build a steady downtrend (pushes RSI < 35) followed by an inflection bounce
+    closes = [100.0 - i * 2.0 for i in range(20)] + [64.0]
+    candles = [[i * 3600, c, c + 1.0, c - 1.0, c, 1000.0] for i, c in enumerate(closes)]
+    ev_buy = evaluate_rsi_swing(candles)
+    assert ev_buy["buy"] is True
+    assert ev_buy["sell"] is False
+    assert ev_buy["prev_rsi"] < 35.0
+
+    # Steady uptrend triggers full-swing exit (RSI >= 55)
+    up_closes = [100.0 + i * 2.0 for i in range(22)]
+    up_candles = [[i * 3600, c, c + 1.0, c - 1.0, c, 1000.0] for i, c in enumerate(up_closes)]
+    ev_sell = evaluate_rsi_swing(up_candles)
+    assert ev_sell["sell"] is True
+    assert ev_sell["buy"] is False
+
+
+def test_evaluate_bb_reclaim_entry_and_exit() -> None:
+    from src.strategies.bb_reclaim import evaluate_bb_reclaim
+
+    # Flat range -> sharp break below lower BB -> green reclaim back inside lower BB
+    closes = [10.0 + (0.15 if i % 2 == 0 else -0.15) for i in range(22)] + [8.5, 9.75]
+    candles = [[i * 3600, c - 0.1 if i == len(closes) - 1 else c, c + 0.2, c - 0.2, c, 1000.0] for i, c in enumerate(closes)]
+    ev_buy = evaluate_bb_reclaim(candles)
+    assert ev_buy["buy"] is True
+    assert ev_buy["sell"] is False
+
+    # Break above upper BB triggers full band-to-band swing exit
+    up_closes = [10.0 + (0.15 if i % 2 == 0 else -0.15) for i in range(22)] + [10.2, 11.5]
+    up_candles = [[i * 3600, c - 0.1, c + 0.2, c - 0.2, c, 1000.0] for i, c in enumerate(up_closes)]
+    ev_sell = evaluate_bb_reclaim(up_candles)
+    assert ev_sell["sell"] is True
+    assert ev_sell["buy"] is False
