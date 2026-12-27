@@ -337,6 +337,39 @@ def test_health_check_does_not_flag_ondemand_rugcheck_idle_as_stale() -> None:
     assert report["overall"] == "OK"
 
 
+def test_geckoterminal_429_triggers_backoff_cooldown() -> None:
+    from src.strategies.squeeze_breakout import SqueezeBreakoutStrategy
+
+    async def _run() -> None:
+        market = AsyncMock()
+        mr = MeanReversionStrategy(market=market)
+        sq = SqueezeBreakoutStrategy(market=market)
+
+        resp_429 = AsyncMock()
+        resp_429.status_code = 429
+        resp_429.headers = {"Retry-After": "150"}
+        mr._client.get = AsyncMock(return_value=resp_429)
+        sq._client.get = AsyncMock(return_value=resp_429)
+
+        # First call hits 429 and arms backoff; second call skips network completely
+        assert await mr._fetch_geckoterminal_mints() == []
+        assert await mr._fetch_geckoterminal_mints() == []
+        assert mr._client.get.await_count == 1
+        assert "backing off 150s" in mr.health["geckoterminal"]["error"]
+
+        candles1, used1 = await sq._fetch_5m_ohlcv("PAIR_1")
+        candles2, used2 = await sq._fetch_5m_ohlcv("PAIR_2")
+        assert candles1 == [] and used1 is True
+        assert candles2 == [] and used2 is False
+        assert sq._client.get.await_count == 1
+
+        await mr.close()
+        await sq.close()
+
+    asyncio.run(_run())
+
+
+
 
 def test_detect_bb_kc_squeeze_breakout_and_fakeout() -> None:
     # 25 tightly compressed bars (BB contracts well inside KC because H-L range is wide while closes are flat)

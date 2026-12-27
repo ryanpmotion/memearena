@@ -136,8 +136,9 @@ class SqueezeBreakoutStrategy:
             headers={"User-Agent": USER_AGENT, "Accept": "application/json;version=20230203"},
             follow_redirects=True,
         )
-        # Cache OHLCV per pool_address for 10 min to stay well below GeckoTerminal 10-30 RPM limit
+        # Cache OHLCV per pool_address for 10 min + backoff on 429 rate limits
         self._ohlcv_cache: dict[str, tuple[float, list[list[float]]]] = {}
+        self._ohlcv_backoff_until: float = 0.0
         self.health: dict[str, dict[str, Any]] = {
             "squeeze_scan": {"status": "idle", "last_ok": 0.0, "error": "", "items": 0},
         }
@@ -181,6 +182,8 @@ class SqueezeBreakoutStrategy:
         cached = self._ohlcv_cache.get(pair_address)
         if cached and (now - cached[0]) < cache_ttl:
             return cached[1], False
+        if now < self._ohlcv_backoff_until:
+            return (cached[1] if cached else []), False
         try:
             r = await self._client.get(
                 f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pair_address}/ohlcv/minute",
@@ -188,7 +191,13 @@ class SqueezeBreakoutStrategy:
             )
             if r.status_code != 200:
                 if r.status_code == 429:
-                    self.health["squeeze_scan"]["error"] = "GeckoTerminal OHLCV 429 (using cache)"
+                    retry_after = r.headers.get("Retry-After")
+                    try:
+                        cooldown = max(120.0, float(retry_after)) if retry_after else 180.0
+                    except ValueError:
+                        cooldown = 180.0
+                    self._ohlcv_backoff_until = now + cooldown
+                    self.health["squeeze_scan"]["error"] = f"GeckoTerminal OHLCV 429 (backing off {int(cooldown)}s)"
                 return (cached[1] if cached else []), True
             rows = (
                 ((r.json().get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
@@ -197,6 +206,7 @@ class SqueezeBreakoutStrategy:
             candles = list(reversed(rows))
             if candles:
                 self._ohlcv_cache[pair_address] = (now, candles)
+            self._ohlcv_backoff_until = 0.0
             return candles, True
         except Exception:
             return (cached[1] if cached else []), True

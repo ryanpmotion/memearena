@@ -28,7 +28,7 @@ class MeanReversionStrategy:
         self.market = market
         self._client = httpx.AsyncClient(
             timeout=10.0,
-            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json;version=20230203"},
             follow_redirects=True,
         )
         self.health: dict[str, dict[str, Any]] = {
@@ -37,9 +37,11 @@ class MeanReversionStrategy:
         }
         # 2-cycle persistence tracker: mint -> (last_ts, last_price, streak)
         self._confirm_state: dict[str, tuple[float, float, int]] = {}
-        # Cache GeckoTerminal trending pools for 3 minutes to avoid HTTP 429 rate limits
+        # Cache GeckoTerminal trending pools for 3 minutes + backoff on 429 rate limits
         self._gt_cache_ts: float = 0.0
         self._gt_cache_mints: list[str] = []
+        self._gt_backoff_until: float = 0.0
+        self._gt_429_streak: int = 0
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -48,30 +50,44 @@ class MeanReversionStrategy:
         now = time.time()
         if self._gt_cache_mints and (now - self._gt_cache_ts) < cache_ttl:
             return list(self._gt_cache_mints)
+        if now < self._gt_backoff_until:
+            return list(self._gt_cache_mints)
         mints: list[str] = []
         try:
-            for page in (1, 2):
-                r = await self._client.get(
-                    "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools",
-                    params={"page": page},
-                )
-                if r.status_code != 200:
-                    if page == 1:
-                        self.health["geckoterminal"]["status"] = "degraded"
-                        self.health["geckoterminal"]["error"] = f"HTTP {r.status_code}"
-                        return list(self._gt_cache_mints)
-                    continue
-                data = (r.json().get("data") or [])
-                for item in data:
-                    rel = ((item.get("relationships") or {}).get("base_token") or {}).get("data") or {}
-                    raw_id = str(rel.get("id") or "")
-                    if raw_id.startswith("solana_"):
-                        m = raw_id.removeprefix("solana_").strip()
-                        if len(m) >= 32:
-                            mints.append(m)
+            r = await self._client.get(
+                "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools",
+                params={"page": 1},
+            )
+            if r.status_code == 429:
+                self._gt_429_streak += 1
+                retry_after = r.headers.get("Retry-After")
+                try:
+                    cooldown = max(120.0, float(retry_after)) if retry_after else 0.0
+                except ValueError:
+                    cooldown = 0.0
+                if cooldown <= 0.0:
+                    cooldown = min(900.0, 180.0 * (2 ** min(self._gt_429_streak - 1, 2)))
+                self._gt_backoff_until = now + cooldown
+                self.health["geckoterminal"]["status"] = "degraded"
+                self.health["geckoterminal"]["error"] = f"HTTP 429 (backing off {int(cooldown)}s)"
+                return list(self._gt_cache_mints)
+            if r.status_code != 200:
+                self.health["geckoterminal"]["status"] = "degraded"
+                self.health["geckoterminal"]["error"] = f"HTTP {r.status_code}"
+                return list(self._gt_cache_mints)
+            data = (r.json().get("data") or [])
+            for item in data:
+                rel = ((item.get("relationships") or {}).get("base_token") or {}).get("data") or {}
+                raw_id = str(rel.get("id") or "")
+                if raw_id.startswith("solana_"):
+                    m = raw_id.removeprefix("solana_").strip()
+                    if len(m) >= 32:
+                        mints.append(m)
             if mints:
                 self._gt_cache_mints = mints
                 self._gt_cache_ts = now
+            self._gt_429_streak = 0
+            self._gt_backoff_until = 0.0
             self.health["geckoterminal"]["status"] = "ok"
             self.health["geckoterminal"]["last_ok"] = now
             self.health["geckoterminal"]["error"] = ""
