@@ -943,6 +943,7 @@ class PaperTradingEngine:
             },
             "feeds": {
                 **self.market.health,
+                "geckoterminal_1h": self.ohlcv_1h.health,
                 **self.rival_strategy.health,
                 **self.breakout_strategy.health,
                 **self.smart_strategy.health,

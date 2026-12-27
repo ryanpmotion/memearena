@@ -108,8 +108,8 @@ class SharedOhlcv1hClient:
         self._last_net_fetch_ts = now
         try:
             r = await self._client.get(
-                f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pair_address}/ohlcv/minute",
-                params={"aggregate": 60, "limit": limit},
+                f"https://api.geckoterminal.com/api/v2/networks/solana/pools/{pair_address}/ohlcv/hour",
+                params={"aggregate": 1, "limit": limit},
             )
             if r.status_code == 429:
                 retry_after = r.headers.get("Retry-After")
