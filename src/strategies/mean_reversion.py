@@ -37,11 +37,17 @@ class MeanReversionStrategy:
         }
         # 2-cycle persistence tracker: mint -> (last_ts, last_price, streak)
         self._confirm_state: dict[str, tuple[float, float, int]] = {}
+        # Cache GeckoTerminal trending pools for 3 minutes to avoid HTTP 429 rate limits
+        self._gt_cache_ts: float = 0.0
+        self._gt_cache_mints: list[str] = []
 
     async def close(self) -> None:
         await self._client.aclose()
 
-    async def _fetch_geckoterminal_mints(self) -> list[str]:
+    async def _fetch_geckoterminal_mints(self, cache_ttl: float = 180.0) -> list[str]:
+        now = time.time()
+        if self._gt_cache_mints and (now - self._gt_cache_ts) < cache_ttl:
+            return list(self._gt_cache_mints)
         mints: list[str] = []
         try:
             for page in (1, 2):
@@ -53,7 +59,7 @@ class MeanReversionStrategy:
                     if page == 1:
                         self.health["geckoterminal"]["status"] = "degraded"
                         self.health["geckoterminal"]["error"] = f"HTTP {r.status_code}"
-                        return []
+                        return list(self._gt_cache_mints)
                     continue
                 data = (r.json().get("data") or [])
                 for item in data:
@@ -63,13 +69,17 @@ class MeanReversionStrategy:
                         m = raw_id.removeprefix("solana_").strip()
                         if len(m) >= 32:
                             mints.append(m)
+            if mints:
+                self._gt_cache_mints = mints
+                self._gt_cache_ts = now
             self.health["geckoterminal"]["status"] = "ok"
-            self.health["geckoterminal"]["last_ok"] = time.time()
+            self.health["geckoterminal"]["last_ok"] = now
             self.health["geckoterminal"]["error"] = ""
             self.health["geckoterminal"]["items"] = len(mints)
         except Exception as exc:
             self.health["geckoterminal"]["status"] = "degraded"
             self.health["geckoterminal"]["error"] = str(exc)[:120]
+            return list(self._gt_cache_mints)
         return mints
 
     async def scan(self) -> tuple[list[StrategySignal], list[dict[str, Any]]]:
