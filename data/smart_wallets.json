@@ -1,12 +1,19 @@
 {
-  "description": "Live-mined active Solana meme-coin trader wallets (vetted via Helius Enhanced TXs). Replace/prune regularly based on realized PnL.",
+  "description": "Curated non-arb Solana swing/accumulator wallets (optimal 3-5 wallet sweet spot per GMGN/Kolscan research). Zero-overlap Raydium/DEX traders vetted via Helius Enhanced TXs.",
   "wallets": [
     {
       "address": "ERyGd44LCbnhLoWX6skcwshJXCQok99B4dQ3ca92UgGG",
-      "label": "Mined Alpha SOLC #1",
-      "weight": 1.3,
+      "label": "Accumulator SOLC #1",
+      "weight": 1.2,
+      "enabled": false,
+      "notes": "Disabled in Round 3 audit (2026-12-27): flipped Dfh5DzRg... buy+sell within 113s on Render live feed."
+    },
+    {
+      "address": "EMxGVB5FcbHMKvCsTemcvyDS1jqcHaZqcJXqho3Bxs3b",
+      "label": "Raydium Swing #2",
+      "weight": 1.1,
       "enabled": true,
-      "notes": "Live-mined from $SOLC ($110,425 LP) via Helius: 12/15 swaps across 6 tokens (15B/3S)"
+      "notes": "Live-mined from liquid Raydium pool via Helius: 4/15 swaps across 4 distinct tokens (1B/3S), 0 arb flips."
     }
   ]
 }

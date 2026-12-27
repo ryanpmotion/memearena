@@ -47,6 +47,7 @@ class SmartMoneyStrategy:
             headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
         )
         self._seen_signatures: set[str] = set()
+        self._wm_history: dict[tuple[str, str], list[tuple[str, float]]] = {}
         self.recent_wallet_events: list[dict[str, Any]] = []
         self.health: dict[str, dict[str, Any]] = {
             "solana_rpc": {"status": "idle", "last_ok": 0.0, "error": "", "mode": "public_rpc"},
@@ -230,12 +231,29 @@ class SmartMoneyStrategy:
         if wallet_events:
             self.recent_wallet_events = (wallet_events + self.recent_wallet_events)[:40]
 
-        # Filter out same-batch arb/flip bots: if the SAME wallet both BOUGHT and SOLD
-        # the exact same mint in this single poll window, ignore both events as noise.
-        sides_by_wm: dict[tuple[str, str], set[str]] = {}
+        # Filter out arb/flip bots across a 10-minute rolling window (not just one batch):
+        # if the SAME wallet both BOUGHT and SOLD the exact same mint within 600s,
+        # ignore both events as noise instead of copy-buying or panic-selling behind a bot.
+        flip_window_sec = 600.0
         for ev in wallet_events:
-            sides_by_wm.setdefault((ev["wallet"], ev["mint"]), set()).add(ev["side"])
-        arb_pairs = {k for k, sides in sides_by_wm.items() if "BUY" in sides and "SELL" in sides}
+            key = (ev["wallet"], ev["mint"])
+            ev_ts = float(ev.get("timestamp") or now)
+            hist = self._wm_history.setdefault(key, [])
+            hist.append((ev["side"], ev_ts))
+
+        # Prune stale history entries
+        cutoff = now - flip_window_sec
+        arb_pairs: set[tuple[str, str]] = set()
+        for key in list(self._wm_history.keys()):
+            recent = [(s, t) for s, t in self._wm_history[key] if t >= cutoff]
+            if not recent:
+                del self._wm_history[key]
+                continue
+            self._wm_history[key] = recent[-20:]
+            sides = {s for s, _ in recent}
+            if "BUY" in sides and "SELL" in sides:
+                arb_pairs.add(key)
+
         if arb_pairs:
             wallet_events = [ev for ev in wallet_events if (ev["wallet"], ev["mint"]) not in arb_pairs]
 
@@ -328,6 +346,13 @@ class SmartMoneyStrategy:
             bs_5m = mkt.buys_5m / max(mkt.sells_5m, 1)
             bs_1h = mkt.buys_1h / max(mkt.sells_1h, 1)
             vol_accel = mkt.volume_5m_usd / max(mkt.volume_1h_usd / 12.0, 1.0)
+            # Pre-filter thin pools and high-fee bonding-curve spam before emitting flow signals
+            # (still scanned by guardrails if direct smart-wallet BUYs hit them)
+            if mkt.liquidity_usd < 50_000.0:
+                continue
+            dex_lower = (mkt.dex_id or "").lower()
+            if "pump" in dex_lower or "moonshot" in dex_lower:
+                continue
             # Only trigger when actual buying dominates AND volume is accelerating
             if bs_5m >= 1.15 and bs_1h >= 1.05 and mkt.volume_5m_usd >= 2500 and vol_accel >= 0.9:
                 conf = (

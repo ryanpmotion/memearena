@@ -42,22 +42,25 @@ class MeanReversionStrategy:
     async def _fetch_geckoterminal_mints(self) -> list[str]:
         mints: list[str] = []
         try:
-            r = await self._client.get(
-                "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools",
-                params={"page": 1},
-            )
-            if r.status_code != 200:
-                self.health["geckoterminal"]["status"] = "degraded"
-                self.health["geckoterminal"]["error"] = f"HTTP {r.status_code}"
-                return []
-            data = (r.json().get("data") or [])
-            for item in data:
-                rel = ((item.get("relationships") or {}).get("base_token") or {}).get("data") or {}
-                raw_id = str(rel.get("id") or "")
-                if raw_id.startswith("solana_"):
-                    m = raw_id.removeprefix("solana_").strip()
-                    if len(m) >= 32:
-                        mints.append(m)
+            for page in (1, 2):
+                r = await self._client.get(
+                    "https://api.geckoterminal.com/api/v2/networks/solana/trending_pools",
+                    params={"page": page},
+                )
+                if r.status_code != 200:
+                    if page == 1:
+                        self.health["geckoterminal"]["status"] = "degraded"
+                        self.health["geckoterminal"]["error"] = f"HTTP {r.status_code}"
+                        return []
+                    continue
+                data = (r.json().get("data") or [])
+                for item in data:
+                    rel = ((item.get("relationships") or {}).get("base_token") or {}).get("data") or {}
+                    raw_id = str(rel.get("id") or "")
+                    if raw_id.startswith("solana_"):
+                        m = raw_id.removeprefix("solana_").strip()
+                        if len(m) >= 32:
+                            mints.append(m)
             self.health["geckoterminal"]["status"] = "ok"
             self.health["geckoterminal"]["last_ok"] = time.time()
             self.health["geckoterminal"]["error"] = ""
@@ -71,9 +74,9 @@ class MeanReversionStrategy:
         now = time.time()
         gt_mints = await self._fetch_geckoterminal_mints()
 
-        # Also pull liquid Solana pairs from DexScreener search to widen the universe
+        # Also pull liquid Solana pairs from DexScreener search (aligned to >= $50k LP)
         search_mints: list[str] = []
-        for q in ("SOL", "pump", "meme"):
+        for q in ("SOL", "raydium", "orca", "meteora", "meme"):
             try:
                 r = await self._client.get(
                     "https://api.dexscreener.com/latest/dex/search",
@@ -84,7 +87,7 @@ class MeanReversionStrategy:
                         if str(p.get("chainId", "")).lower() != "solana":
                             continue
                         liq = float((p.get("liquidity") or {}).get("usd") or 0.0)
-                        if liq < 30_000:
+                        if liq < 50_000:
                             continue
                         addr = str((p.get("baseToken") or {}).get("address") or "").strip()
                         if len(addr) >= 32:
@@ -92,7 +95,7 @@ class MeanReversionStrategy:
             except Exception:
                 continue
 
-        all_mints = list(dict.fromkeys(gt_mints + search_mints))[:45]
+        all_mints = list(dict.fromkeys(gt_mints + search_mints))[:65]
         market_map = await self.market.fetch_tokens_market_data(all_mints)
 
         signals: list[StrategySignal] = []
@@ -117,31 +120,31 @@ class MeanReversionStrategy:
                     }
                 )
 
-            # Skip brand-new launch noise & thin pools
-            if mkt.pair_age_minutes < 25.0 or mkt.liquidity_usd < 35_000.0:
+            # Skip brand-new launch noise & thin pools (aligned to RiskConfig.min_liquidity_usd)
+            if mkt.pair_age_minutes < 25.0 or mkt.liquidity_usd < 50_000.0:
                 continue
-            if mkt.volume_5m_usd < 2_500.0 or mkt.volume_1h_usd < 15_000.0:
+            if mkt.volume_5m_usd < 2_500.0 or mkt.volume_1h_usd < 12_000.0:
                 continue
 
             chg_1h = mkt.price_change_1h_pct
             chg_5m = mkt.price_change_5m_pct
             bs_5m = mkt.buys_5m / max(mkt.sells_5m, 1)
 
-            # Classic Dip-Reversal Setup:
-            # 1) Meaningful 1h flush (-38% to -7%)
-            # 2) Confirmed 5m stabilization (+0.5% to +30%, NOT catching a falling knife)
-            # 3) Buyer absorption (buys_5m >= 8 and B/S >= 1.15)
-            is_dip_flush = -38.0 <= chg_1h <= -7.0
-            is_stabilizing = 0.5 <= chg_5m <= 30.0
-            is_absorbed = mkt.buys_5m >= 8 and bs_5m >= 1.15
+            # Calibrated Dip-Reversal Setup:
+            # 1) Healthy 1h pullback (-40% to -4.5%)
+            # 2) Stabilizing/bouncing 5m frame (-0.5% to +30%, NOT chasing vertical tops)
+            # 3) Buyer absorption (buys_5m >= 6 and B/S >= 1.05)
+            is_dip_flush = -40.0 <= chg_1h <= -4.5
+            is_stabilizing = -0.5 <= chg_5m <= 30.0
+            is_absorbed = mkt.buys_5m >= 6 and bs_5m >= 1.05
 
             if not scan_res.is_blocked and not (is_dip_flush and is_stabilizing and is_absorbed):
                 continue
 
-            # Score based on flush depth sweet-spot (~-18%), buyer absorption, and LP depth
-            flush_score = max(0.0, 1.0 - abs(chg_1h + 18.0) / 22.0)
-            bounce_score = min(1.0, chg_5m / 12.0)
-            abs_score = min(1.0, (bs_5m - 1.0) / 1.2)
+            # Score based on flush depth sweet-spot (~-16%), buyer absorption, and LP depth
+            flush_score = max(0.0, 1.0 - abs(chg_1h + 16.0) / 24.0)
+            bounce_score = min(1.0, max(0.0, (chg_5m + 0.5) / 10.0))
+            abs_score = min(1.0, max(0.0, (bs_5m - 0.95) / 1.2))
             liq_score = min(1.0, mkt.liquidity_usd / 150_000.0)
 
             conf = round(
@@ -155,7 +158,7 @@ class MeanReversionStrategy:
                 3,
             )
 
-            if not scan_res.is_blocked and conf < 0.48:
+            if not scan_res.is_blocked and conf < 0.40:
                 continue
 
             signals.append(
