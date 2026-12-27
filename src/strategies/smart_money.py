@@ -48,6 +48,8 @@ class SmartMoneyStrategy:
         )
         self._seen_signatures: set[str] = set()
         self._wm_history: dict[tuple[str, str], list[tuple[str, float]]] = {}
+        self._wallet_flipped_mints: dict[str, set[str]] = {}
+        self._muted_wallets: set[str] = set()
         self.recent_wallet_events: list[dict[str, Any]] = []
         self.health: dict[str, dict[str, Any]] = {
             "solana_rpc": {"status": "idle", "last_ok": 0.0, "error": "", "mode": "public_rpc"},
@@ -218,9 +220,11 @@ class SmartMoneyStrategy:
         wallets = [w for w in self.load_wallets() if w.get("enabled", True)]
         wallet_events: list[dict[str, Any]] = []
 
-        # Poll enabled wallets (limit per cycle to be respectful of free RPC rate limits)
+        # Poll enabled wallets (skip wallets auto-muted for repeated <10m flip-bot churn)
         for w in wallets[:4]:
             addr = str(w["address"]).strip()
+            if addr in self._muted_wallets:
+                continue
             label = str(w.get("label") or addr[:6])
             if self.helius_api_key:
                 evts = await self._poll_wallet_helius(addr, label)
@@ -255,7 +259,16 @@ class SmartMoneyStrategy:
                 arb_pairs.add(key)
 
         if arb_pairs:
-            wallet_events = [ev for ev in wallet_events if (ev["wallet"], ev["mint"]) not in arb_pairs]
+            for w_addr, m_addr in arb_pairs:
+                flipped = self._wallet_flipped_mints.setdefault(w_addr, set())
+                flipped.add(m_addr)
+                if len(flipped) >= 2:
+                    self._muted_wallets.add(w_addr)
+            wallet_events = [
+                ev
+                for ev in wallet_events
+                if (ev["wallet"], ev["mint"]) not in arb_pairs and ev["wallet"] not in self._muted_wallets
+            ]
 
         # Track convergence (how many distinct smart wallets bought each mint)
         buys_by_mint: dict[str, list[dict[str, Any]]] = {}

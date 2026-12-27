@@ -430,3 +430,133 @@ def test_evaluate_bb_reclaim_entry_and_exit() -> None:
     ev_sell = evaluate_bb_reclaim(up_candles)
     assert ev_sell["sell"] is True
     assert ev_sell["buy"] is False
+
+
+def test_live_market_pair_rank_prefers_standard_quote_and_fetches_open_individually() -> None:
+    from src.market.live_data import LiveMarketClient
+
+    exotic_quote = TokenMarketData(
+        mint="MINT_SKY",
+        symbol="SKYNET",
+        name="SKYNET",
+        pair_address="EXOTIC_POOL",
+        price_usd=0.004,
+        liquidity_usd=250_000.0,
+        volume_5m_usd=5_000.0,
+        volume_1h_usd=50_000.0,
+        buys_5m=20,
+        sells_5m=10,
+    )
+    sol_quote = TokenMarketData(
+        mint="MINT_SKY",
+        symbol="SKYNET",
+        name="SKYNET",
+        pair_address="SOL_POOL",
+        price_usd=0.0043,
+        liquidity_usd=167_000.0,
+        volume_5m_usd=1_100.0,
+        volume_1h_usd=15_700.0,
+        buys_5m=7,
+        sells_5m=0,
+    )
+    assert LiveMarketClient._pair_rank(sol_quote, is_std_quote=True) > LiveMarketClient._pair_rank(
+        exotic_quote, is_std_quote=False
+    )
+
+
+def test_paper_engine_two_tick_guard_blocks_single_outlier_tick_sl(tmp_path: Path) -> None:
+    from src.config import AppConfig
+    from src.engine.paper_trader import PaperTradingEngine
+    from src.models import StrategySignal
+
+    cfg = AppConfig(db_path=tmp_path / "test.db", wallets_path=tmp_path / "wallets.json")
+    engine = PaperTradingEngine(cfg)
+    mkt_entry = TokenMarketData(
+        mint="MINT_SKYNET",
+        symbol="SKYNET",
+        name="SKYNET",
+        pair_address="POOL_SOL",
+        dex_id="meteora",
+        price_usd=0.0045,
+        liquidity_usd=167_000.0,
+        volume_5m_usd=1_500.0,
+        volume_1h_usd=15_000.0,
+        url="https://dexscreener.com/solana/pool_sol",
+    )
+    sig = StrategySignal(
+        strategy="smart_money",
+        mint="MINT_SKYNET",
+        symbol="SKYNET",
+        name="SKYNET",
+        side="BUY",
+        confidence=0.85,
+        source="helius_swap",
+        reason="Test buy",
+        market=mkt_entry,
+        timestamp=time.time(),
+    )
+    with engine._conn() as conn:
+        engine._execute_buy(conn, sig, 7.50)
+
+    # Tick 1: corrupt -99% spike while LP stays intact ($167k) -> must NOT exit immediately
+    bad_tick = TokenMarketData(
+        mint="MINT_SKYNET",
+        symbol="SKYNET",
+        name="SKYNET",
+        pair_address="POOL_SOL",
+        dex_id="meteora",
+        price_usd=2.5e-7,
+        liquidity_usd=167_000.0,
+    )
+    engine.market.fetch_tokens_market_data = AsyncMock(return_value={"MINT_SKYNET": bad_tick})
+    assert asyncio.run(engine._mark_to_market_and_exits(set())) == 0
+
+    # Recovery tick resets outlier counter
+    ok_tick = TokenMarketData(
+        mint="MINT_SKYNET",
+        symbol="SKYNET",
+        name="SKYNET",
+        pair_address="POOL_SOL",
+        dex_id="meteora",
+        price_usd=0.0043,
+        liquidity_usd=167_000.0,
+    )
+    engine.market.fetch_tokens_market_data = AsyncMock(return_value={"MINT_SKYNET": ok_tick})
+    assert asyncio.run(engine._mark_to_market_and_exits(set())) == 0
+
+    # Two consecutive outlier ticks DO exit
+    engine.market.fetch_tokens_market_data = AsyncMock(return_value={"MINT_SKYNET": bad_tick})
+    assert asyncio.run(engine._mark_to_market_and_exits(set())) == 0
+    assert asyncio.run(engine._mark_to_market_and_exits(set())) == 1
+    asyncio.run(engine.close())
+
+
+def test_smart_money_auto_mutes_wallet_after_two_distinct_flips(tmp_path: Path) -> None:
+    market = AsyncMock()
+    market.fetch_token_boosts.return_value = []
+    market.fetch_token_profiles.return_value = []
+    market.fetch_tokens_market_data.return_value = {
+        "MINT_1": TokenMarketData(mint="MINT_1", symbol="M1", name="M1", price_usd=1.0, liquidity_usd=100_000.0),
+        "MINT_2": TokenMarketData(mint="MINT_2", symbol="M2", name="M2", price_usd=1.0, liquidity_usd=100_000.0),
+    }
+
+    strat = SmartMoneyStrategy(market=market, wallets_path=tmp_path / "wallets.json", helius_api_key="test")
+    strat.save_wallets([{"address": "FLIP_WALLET", "label": "Flipper", "weight": 1.0, "enabled": True}])
+    now = time.time()
+    strat._poll_wallet_helius = AsyncMock(
+        return_value=[
+            {"wallet": "FLIP_WALLET", "label": "Flipper", "mint": "MINT_1", "side": "BUY", "amount": 50.0, "signature": "s1", "source": "helius_swap", "timestamp": now - 60},
+            {"wallet": "FLIP_WALLET", "label": "Flipper", "mint": "MINT_1", "side": "SELL", "amount": 50.0, "signature": "s2", "source": "helius_swap", "timestamp": now},
+            {"wallet": "FLIP_WALLET", "label": "Flipper", "mint": "MINT_2", "side": "BUY", "amount": 50.0, "signature": "s3", "source": "helius_swap", "timestamp": now - 40},
+            {"wallet": "FLIP_WALLET", "label": "Flipper", "mint": "MINT_2", "side": "SELL", "amount": 50.0, "signature": "s4", "source": "helius_swap", "timestamp": now},
+        ]
+    )
+    asyncio.run(strat.scan())
+    assert "FLIP_WALLET" in strat._muted_wallets
+
+    # Next scan skips polling the muted wallet completely
+    strat._poll_wallet_helius.reset_mock()
+    asyncio.run(strat.scan())
+    assert strat._poll_wallet_helius.await_count == 0
+    asyncio.run(strat.close())
+

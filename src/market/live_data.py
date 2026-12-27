@@ -113,36 +113,52 @@ class LiveMarketClient:
 
     @staticmethod
     def _pair_rank(
-        m: TokenMarketData, preferred_pair: str = ""
-    ) -> tuple[int, int, int, int, float, float]:
-        """Rank Solana pools: prefer exact open-position pool, else active >=$50k LP pool."""
+        m: TokenMarketData,
+        preferred_pair: str = "",
+        is_std_quote: bool = True,
+    ) -> tuple[int, int, int, int, int, float, float]:
+        """Rank Solana pools: prefer exact open-position pool, standard SOL/USDC quote, active >=$50k LP."""
         is_preferred = (
             1
             if (preferred_pair and m.pair_address and m.pair_address.lower() == preferred_pair.lower())
             else 0
         )
         has_price = 1 if m.price_usd > 0 else 0
+        std_quote = 1 if is_std_quote else 0
         has_viable_liq = 1 if m.liquidity_usd >= 50_000.0 else 0
         has_5m_activity = (
             1 if (has_viable_liq and m.volume_5m_usd > 0.0 and (m.buys_5m + m.sells_5m) > 0) else 0
         )
         activity_score = (m.volume_1h_usd + m.volume_5m_usd * 6.0) if has_viable_liq else 0.0
-        return (is_preferred, has_price, has_viable_liq, has_5m_activity, activity_score, m.liquidity_usd)
+        return (
+            is_preferred,
+            has_price,
+            std_quote,
+            has_viable_liq,
+            has_5m_activity,
+            activity_score,
+            m.liquidity_usd,
+        )
 
     async def fetch_tokens_market_data(
         self,
         mints: list[str],
         preferred_pairs: dict[str, str] | None = None,
     ) -> dict[str, TokenMarketData]:
-        """Fetch live Solana pairs for up to 30 mints per batch from DexScreener."""
+        """Fetch live Solana pairs from DexScreener without 30-pair multi-mint truncation."""
         unique = [m.strip() for m in dict.fromkeys(mints) if m and len(m.strip()) >= 32]
         result: dict[str, TokenMarketData] = {}
         if not unique:
             return result
 
         pref = preferred_pairs or {}
-        for i in range(0, len(unique), 25):
-            chunk = unique[i : i + 25]
+        best_ranks: dict[str, tuple[int, int, int, int, int, float, float]] = {}
+        # Query individually when tracking open positions so DexScreener's 30-pair cap never hides our pool
+        chunk_size = 1 if pref else 10
+        std_quotes = {"SOL", "WSOL", "USDC", "USDT"}
+
+        for i in range(0, len(unique), chunk_size):
+            chunk = unique[i : i + chunk_size]
             t0 = time.monotonic()
             try:
                 r = await self._client.get(
@@ -159,9 +175,13 @@ class LiveMarketClient:
                     parsed = self._parse_pair(p)
                     if not parsed:
                         continue
+                    quote_sym = str((p.get("quoteToken") or {}).get("symbol") or "").upper()
+                    is_std_quote = quote_sym in std_quotes
                     pref_pair = pref.get(parsed.mint, "")
-                    prev = result.get(parsed.mint)
-                    if prev is None or self._pair_rank(parsed, pref_pair) > self._pair_rank(prev, pref_pair):
+                    cand_rank = self._pair_rank(parsed, pref_pair, is_std_quote=is_std_quote)
+                    prev_rank = best_ranks.get(parsed.mint)
+                    if prev_rank is None or cand_rank > prev_rank:
+                        best_ranks[parsed.mint] = cand_rank
                         result[parsed.mint] = parsed
             except Exception as exc:
                 ms = int((time.monotonic() - t0) * 1000)

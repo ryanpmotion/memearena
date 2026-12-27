@@ -46,6 +46,7 @@ class PaperTradingEngine:
         self.cycle_count = 0
         self.last_error = ""
         self._rug_reject_cache: dict[str, float] = {}
+        self._sl_outlier_ticks: dict[int, int] = {}
         self.sol_regime: dict[str, Any] = {"regime": "UNKNOWN", "sol_1h_pct": 0.0, "sol_price_usd": 0.0, "size_mult": 1.0}
         self._lock = asyncio.Lock()
         self._init_db()
@@ -635,8 +636,23 @@ class PaperTradingEngine:
                     exit_reason = f"SMART_WALLET_EXIT ({pnl_pct*100:+.1f}%)"
 
                 if exit_reason:
+                    # Guard against single-tick corrupt DEX quotes (e.g. -99% spike while LP intact)
+                    is_extreme_sl = (
+                        "STOP_LOSS" in exit_reason
+                        and pnl_pct <= -0.45
+                        and liq >= 50_000.0
+                        and liq_drop_pct < rc.liquidity_drop_exit_pct
+                    )
+                    if is_extreme_sl:
+                        ticks = self._sl_outlier_ticks.get(pos["id"], 0) + 1
+                        self._sl_outlier_ticks[pos["id"]] = ticks
+                        if ticks < 2:
+                            continue
+                    self._sl_outlier_ticks.pop(pos["id"], None)
                     self._execute_sell(conn, pos, price, liq, exit_reason, "exit_guardrail")
                     actions += 1
+                else:
+                    self._sl_outlier_ticks.pop(pos["id"], None)
         return actions
 
     async def _process_buy_signal(self, signal: StrategySignal) -> None:
