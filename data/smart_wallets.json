@@ -14,6 +14,13 @@
       "weight": 1.1,
       "enabled": true,
       "notes": "Live-mined from liquid Raydium pool via Helius: 4/15 swaps across 4 distinct tokens (1B/3S), 0 arb flips."
+    },
+    {
+      "address": "9TLUybDHkiUGm4zG1fKAUSHHb4NHtoQ46gqz211RHxVb",
+      "label": "Accumulator SOLC #3",
+      "weight": 1.1,
+      "enabled": true,
+      "notes": "Live-mined & 20-TX Helius vetted from $SOLC ($107k LP): 5 tokens, 16B/4S, active 14m ago, 1.34h span, min buy->sell gap 4,679s (~78m)."
     }
   ]
 }

@@ -154,13 +154,29 @@ def analyze(
     if prev is not None:
         prev_cycles = int(prev.get("cycle_count") or 0)
         elapsed_h = max(0.01, (now - float(prev.get("checked_at") or now)) / 3600.0)
-        if cycle_count <= prev_cycles and elapsed_h >= 0.15:
+        stale_sec = (now - last_cycle_ts) if last_cycle_ts > 0 else 99999.0
+        if cycle_count == prev_cycles and elapsed_h >= 0.15:
             add(
                 "CRITICAL",
                 "engine",
                 "Cycle count did not advance since last check",
                 f"Stuck at cycle {cycle_count} (previous: {prev_cycles}, {_age_str(now - float(prev.get('checked_at') or now))} ago).",
             )
+        elif cycle_count < prev_cycles:
+            if stale_sec > 150:
+                add(
+                    "CRITICAL",
+                    "engine",
+                    "Cycle count dropped and engine appears stale",
+                    f"cycle_count={cycle_count} (previous: {prev_cycles}), last_cycle_ts is {_age_str(stale_sec)} old.",
+                )
+            else:
+                add(
+                    "WARN",
+                    "engine",
+                    "Server restarted/redeployed since last check",
+                    f"cycle_count reset {prev_cycles} -> {cycle_count}, but engine is actively running (last cycle {_age_str(stale_sec)} ago).",
+                )
 
     if last_cycle_ms > 15_000:
         add("WARN", "engine", "Slow discovery cycle", f"last_cycle_duration_ms={last_cycle_ms:.0f}ms (>15s).")
@@ -242,7 +258,7 @@ def analyze(
             sev = "WARN" if blocked_cnt > 0 or regime_name == "RISK_OFF" else "CRITICAL"
             reason_hint = ""
             if sname == "mean_reversion" and blocked_cnt <= 5:
-                reason_hint = " Very few candidates even reached guardrails — check scan filters (1h flush -7%..-38%, 5m bounce, B/S>=1.15, LP>=$50k)."
+                reason_hint = " Very few candidates even reached guardrails — check scan filters (1h flush -4.5%..-40%, 5m -0.5%..+30%, B/S>=1.05, LP>=$50k)."
             elif blocked_cnt > 0:
                 reason_hint = f" {blocked_cnt} signals blocked by guardrails."
             add(
