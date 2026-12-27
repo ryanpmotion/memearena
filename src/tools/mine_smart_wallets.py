@@ -69,7 +69,7 @@ async def mine_wallets(min_liquidity: float = 50_000.0, max_wallets: int = 8) ->
 
         candidates: list[dict[str, Any]] = []
         seen_wallets: set[str] = set()
-        for p in unique_pairs[:6]:
+        for p in unique_pairs[:14]:
             pair_addr = str(p.get("pairAddress"))
             sym = str((p.get("baseToken") or {}).get("symbol") or "?")
             liq = float((p.get("liquidity") or {}).get("usd") or 0.0)
@@ -79,10 +79,10 @@ async def mine_wallets(min_liquidity: float = 50_000.0, max_wallets: int = 8) ->
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "getSignaturesForAddress",
-                    "params": [pair_addr, {"limit": 18}],
+                    "params": [pair_addr, {"limit": 25}],
                 },
             )
-            sigs = [s["signature"] for s in (rr.json().get("result") or []) if not s.get("err")][:10]
+            sigs = [s["signature"] for s in (rr.json().get("result") or []) if not s.get("err")][:12]
             if not sigs:
                 continue
             er = await c.post(
@@ -101,7 +101,7 @@ async def mine_wallets(min_liquidity: float = 50_000.0, max_wallets: int = 8) ->
 
         # 2. Vet each candidate wallet via fast Helius /transactions?limit=15 (no type=SWAP timeout)
         vetted: list[dict[str, Any]] = []
-        for idx, cand in enumerate(candidates[:20]):
+        for idx, cand in enumerate(candidates[:60]):
             w = cand["address"]
             try:
                 vr = await c.get(
