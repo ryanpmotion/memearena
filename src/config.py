@@ -32,8 +32,8 @@ class RiskConfig:
     stop_loss_cooldown_seconds: int = 10800 # 3h lockout after a stop-loss exit (Freqtrade style)
     rug_blacklist_seconds: int = 86400      # 24h blacklist after liquidity-drop / rug exit
 
-    # Market quality filters
-    min_liquidity_usd: float = 30_000.0     # Upgraded from $15k to cut thin-pool flash rugs
+    # Market quality filters (v4: steer into thicker, low-slippage pools)
+    min_liquidity_usd: float = 50_000.0     # Raised $30k -> $50k to cut slippage & thin-pool rugs
     min_volume_5m_usd: float = 2_500.0
     min_volume_1h_usd: float = 12_000.0
     min_pair_age_minutes: float = 5.0
@@ -48,11 +48,13 @@ class RiskConfig:
     max_top10_holders_pct: float = 65.0
     max_single_holder_pct: float = 18.0
 
-    # Execution realism
-    max_slippage_bps: int = 300             # Cap modeled slippage at 3.0%
-    base_slippage_bps: int = 45             # Base 0.45% slippage on small Solana swaps
-    swap_fee_bps: int = 100                 # 1.0% DEX/pump fee realism per leg
-    solana_network_fee_usd: float = 0.02    # Base + modest priority fee per tx
+    # Execution realism (v4: DEX-aware routing, AMM impact math, fee-hurdle guard)
+    max_slippage_bps: int = 200             # Tighter 2.0% cap (blocks sandwich-prone fills)
+    base_slippage_bps: int = 25             # Lower base slippage on $50k+ pools (0.25%)
+    swap_fee_bps: int = 25                  # Low-fee DEX default (Raydium/Orca/Meteora = 0.25%)
+    high_fee_dex_bps: int = 100             # Pump.fun / PumpSwap / Moonshot = 1.00%
+    max_roundtrip_cost_pct: float = 2.0     # Steers onto Raydium/Orca/Meteora (~1.0% RT); blocks 2%+ Pump.fun churn
+    solana_network_fee_usd: float = 0.01    # Direct RPC + dynamic local priority fee (no bot cut)
 
     # Automated exit rules (v2: Partial TP + Breakeven Lock + Liquidity Guard + Stall Exit)
     stop_loss_pct: float = 0.22             # Hard stop at -22%

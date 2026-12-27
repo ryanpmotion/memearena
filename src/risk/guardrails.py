@@ -12,6 +12,19 @@ from src.models import (
 from src.security.sanitizer import sanitize_many
 
 
+LOW_FEE_DEXES = ("raydium", "orca", "meteora", "jupiter", "lifinity", "phoenix")
+
+
+def dex_swap_fee_bps(dex_id: str, cfg: RiskConfig) -> int:
+    """Return realistic per-leg swap fee in basis points based on actual Solana DEX."""
+    d = (dex_id or "").lower()
+    if any(name in d for name in LOW_FEE_DEXES):
+        return cfg.swap_fee_bps  # 0.25% (Raydium/Orca/Meteora)
+    if any(name in d for name in ("pump", "moonshot", "bonk")):
+        return cfg.high_fee_dex_bps  # 1.00% (Pump.fun/PumpSwap/Moonshot)
+    return max(cfg.swap_fee_bps, 40)  # conservative middle fallback (0.40%)
+
+
 class RiskGuardrails:
     """Immutable, deterministic guardrail gate shared by both trading strategies.
 
@@ -238,6 +251,22 @@ class RiskGuardrails:
                 f"BLOCKED_EXPOSURE_OR_CASH_CAP: allowed=${adjusted_size:.2f} "
                 f"(deployed=${current_exposure_usd:.2f}/${max_exposure_usd:.2f}, cash=${cash_usd:.2f})"
             )
+
+        # 11. Round-trip fee + slippage hurdle (blocks high-fee Pump.fun churn on thin pools)
+        if adjusted_size > 0:
+            fee_bps_leg = dex_swap_fee_bps(m.dex_id, self.cfg)
+            base_slip = 15 if m.liquidity_usd >= 150_000 else (25 if m.liquidity_usd >= 50_000 else 45)
+            impact_bps = int((adjusted_size / max(m.liquidity_usd, 1.0)) * 5_000)
+            slip_bps_leg = min(self.cfg.max_slippage_bps, base_slip + impact_bps)
+            fixed_gas_pct = (self.cfg.solana_network_fee_usd * 2.0 / adjusted_size) * 100.0
+            est_rt_cost_pct = ((fee_bps_leg + slip_bps_leg) * 2.0 / 100.0) + fixed_gas_pct
+            fee_ok = est_rt_cost_pct <= self.cfg.max_roundtrip_cost_pct
+            checks["fee_hurdle_ok"] = fee_ok
+            if not fee_ok:
+                reasons.append(
+                    f"BLOCKED_EXCESSIVE_FEE_DRAG: est round-trip {est_rt_cost_pct:.2f}% > "
+                    f"{self.cfg.max_roundtrip_cost_pct:.2f}% (dex={m.dex_id or 'unknown'})"
+                )
 
         approved = all(checks.values()) and len(reasons) == 0
         return GuardrailDecision(

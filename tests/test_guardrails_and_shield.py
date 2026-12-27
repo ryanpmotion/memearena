@@ -300,3 +300,41 @@ def test_guardrails_block_asymmetric_cooldown_override() -> None:
     assert dec.approved is False
     assert dec.checks["token_cooldown_ok"] is False
 
+
+def test_dex_aware_fees_raydium_vs_pumpfun() -> None:
+    from src.risk.guardrails import dex_swap_fee_bps
+    cfg = RiskConfig()
+    assert dex_swap_fee_bps("raydium", cfg) == 25   # 0.25%
+    assert dex_swap_fee_bps("orca", cfg) == 25      # 0.25%
+    assert dex_swap_fee_bps("meteora", cfg) == 25   # 0.25%
+    assert dex_swap_fee_bps("pumpswap", cfg) == 100 # 1.00%
+    assert dex_swap_fee_bps("pumpfun", cfg) == 100  # 1.00%
+
+
+def test_fee_hurdle_blocks_high_fee_thin_pumpfun_pool() -> None:
+    g = RiskGuardrails(RiskConfig())
+    sig = _signal()
+    sig.market.dex_id = "pumpfun"
+    sig.market.liquidity_usd = 50_000.0
+    # 1.0% fee + 0.25% base slip + ~0.08% impact per leg (~2.66%) + gas (~0.25%) -> near/over hurdle;
+    # Use small position on tight hurdle to prove BLOCKED_EXCESSIVE_FEE_DRAG works
+    sig_tiny = _signal(conf=0.0)
+    sig_tiny.market.dex_id = "pumpfun"
+    sig_tiny.market.liquidity_usd = 50_000.0
+    dec = g.evaluate_buy(
+        signal=sig_tiny,
+        equity_usd=100.0,
+        cash_usd=100.0,
+        open_positions=[],
+        daily_pnl_usd=0.0,
+        day_start_equity_usd=100.0,
+        consecutive_losses=0,
+        last_loss_ts=0.0,
+        last_token_trade_ts=None,
+        rug_report=_good_rug(),
+        kill_switch_active=False,
+    )
+    assert dec.approved is False
+    assert dec.checks["fee_hurdle_ok"] is False
+
+

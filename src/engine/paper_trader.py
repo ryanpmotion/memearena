@@ -11,7 +11,7 @@ from typing import Any
 from src.config import AppConfig, CONFIG
 from src.market.live_data import LiveMarketClient
 from src.models import StrategySignal
-from src.risk.guardrails import RiskGuardrails
+from src.risk.guardrails import RiskGuardrails, dex_swap_fee_bps
 from src.strategies.mean_reversion import MeanReversionStrategy
 from src.strategies.smart_money import SmartMoneyStrategy
 
@@ -151,6 +151,7 @@ class PaperTradingEngine:
             self._ensure_column(conn, "positions", "entry_volume_5m_usd", "REAL NOT NULL DEFAULT 0.0")
             self._ensure_column(conn, "positions", "breakeven_locked", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(conn, "positions", "tp1_hit", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "positions", "dex_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "token_cooldowns", "cooldown_seconds", "INTEGER NOT NULL DEFAULT 3600")
 
             now = time.time()
@@ -180,12 +181,17 @@ class PaperTradingEngine:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     def _compute_slippage_bps(self, trade_usd: float, liquidity_usd: float) -> int:
-        # Bigger order relative to pool liquidity -> higher simulated slippage (capped)
-        base = self.cfg.risk.base_slippage_bps
+        # Realistic AMM constant-product impact: thick pools get much lower slippage
         if liquidity_usd <= 0:
             return self.cfg.risk.max_slippage_bps
-        impact = int((trade_usd / liquidity_usd) * 10_000 * 1.6)
+        base = 15 if liquidity_usd >= 150_000 else (25 if liquidity_usd >= 50_000 else 45)
+        impact = int((trade_usd / liquidity_usd) * 5_000)
         return min(self.cfg.risk.max_slippage_bps, max(base, base + impact))
+
+    def _compute_swap_fee_usd(self, gross_usd: float, dex_id: str) -> tuple[float, int]:
+        fee_bps = dex_swap_fee_bps(dex_id, self.cfg.risk)
+        swap_fee = gross_usd * (fee_bps / 10_000.0)
+        return round(swap_fee + self.cfg.risk.solana_network_fee_usd, 4), fee_bps
 
     def _get_portfolio_state(self, conn: sqlite3.Connection, strategy: str) -> dict[str, Any]:
         p = dict(conn.execute("SELECT * FROM portfolios WHERE strategy=?", (strategy,)).fetchone())
@@ -222,8 +228,7 @@ class PaperTradingEngine:
         liq = signal.market.liquidity_usd
         slippage_bps = self._compute_slippage_bps(size_usd, liq)
         exec_price = signal.market.price_usd * (1.0 + slippage_bps / 10_000.0)
-        swap_fee = size_usd * (self.cfg.risk.swap_fee_bps / 10_000.0)
-        net_fee = round(swap_fee + self.cfg.risk.solana_network_fee_usd, 4)
+        net_fee, _fee_bps = self._compute_swap_fee_usd(size_usd, signal.market.dex_id)
         effective_spend = max(0.0, size_usd - net_fee)
         qty = effective_spend / exec_price if exec_price > 0 else 0.0
 
@@ -242,8 +247,8 @@ class PaperTradingEngine:
             INSERT INTO positions (
                 strategy, mint, symbol, name, qty, entry_price, entry_value_usd,
                 current_price, current_value_usd, peak_price, entry_ts, entry_reason, source, url,
-                entry_liquidity_usd, peak_liquidity_usd, entry_volume_5m_usd, breakeven_locked, tp1_hit
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
+                entry_liquidity_usd, peak_liquidity_usd, entry_volume_5m_usd, breakeven_locked, tp1_hit, dex_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
             """,
             (
                 signal.strategy,
@@ -263,6 +268,7 @@ class PaperTradingEngine:
                 liq,
                 liq,
                 signal.market.volume_5m_usd,
+                signal.market.dex_id,
             ),
         )
         conn.execute(
@@ -320,8 +326,7 @@ class PaperTradingEngine:
         slippage_bps = self._compute_slippage_bps(gross_est, liquidity_usd)
         exec_price = market_price * (1.0 - slippage_bps / 10_000.0)
         gross_usd = sell_qty * exec_price
-        swap_fee = gross_usd * (self.cfg.risk.swap_fee_bps / 10_000.0)
-        net_fee = round(swap_fee + self.cfg.risk.solana_network_fee_usd, 4)
+        net_fee, _fee_bps = self._compute_swap_fee_usd(gross_usd, str(pos.get("dex_id") or ""))
         net_proceeds = max(0.0, gross_usd - net_fee)
         realized_pnl = net_proceeds - entry_val_sold
 
@@ -384,8 +389,7 @@ class PaperTradingEngine:
         slippage_bps = self._compute_slippage_bps(gross_est, liquidity_usd)
         exec_price = market_price * (1.0 - slippage_bps / 10_000.0)
         gross_usd = qty * exec_price
-        swap_fee = gross_usd * (self.cfg.risk.swap_fee_bps / 10_000.0)
-        net_fee = round(swap_fee + self.cfg.risk.solana_network_fee_usd, 4)
+        net_fee, _fee_bps = self._compute_swap_fee_usd(gross_usd, str(pos.get("dex_id") or ""))
         net_proceeds = max(0.0, gross_usd - net_fee)
         realized_pnl = net_proceeds - float(pos["entry_value_usd"])
 
