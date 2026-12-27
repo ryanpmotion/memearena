@@ -129,6 +129,14 @@ async def set_kill_switch(req: ToggleRequest, close_all: bool = False) -> dict[s
     return {"global_kill_switch": engine.global_kill_switch, "positions_closed": closed}
 
 
+@app.post("/api/reset")
+async def reset_arena() -> dict[str, Any]:
+    res = engine.reset_arena()
+    if is_sync_configured():
+        await asyncio.to_thread(backup_db_to_github, CONFIG.db_path)
+    return res
+
+
 @app.post("/api/strategy/{strategy}/pause")
 async def pause_strategy(strategy: str, req: ToggleRequest) -> dict[str, Any]:
     if strategy not in engine.strategy_paused:

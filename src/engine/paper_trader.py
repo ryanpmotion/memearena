@@ -707,6 +707,43 @@ class PaperTradingEngine:
                 self.last_error = str(exc)[:240]
                 return {"status": "error", "error": self.last_error}
 
+    def reset_arena(self) -> dict[str, Any]:
+        """Reset both strategies cleanly to starting bankroll ($100 each) for a new test round."""
+        now = time.time()
+        today = self._today_key()
+        with self._conn() as conn:
+            conn.executescript(
+                """
+                DELETE FROM positions;
+                DELETE FROM trades;
+                DELETE FROM equity_snapshots;
+                DELETE FROM blocked_events;
+                DELETE FROM injection_alerts;
+                DELETE FROM token_cooldowns;
+                DELETE FROM portfolios;
+                """
+            )
+            for strat in STRATEGIES:
+                conn.execute(
+                    """
+                    INSERT INTO portfolios (
+                        strategy, cash_usd, starting_bankroll_usd, day_key,
+                        day_start_equity_usd, consecutive_losses, last_loss_ts,
+                        realized_pnl_usd, total_fees_usd
+                    ) VALUES (?, ?, ?, ?, ?, 0, 0.0, 0.0, 0.0)
+                    """,
+                    (strat, self.cfg.starting_bankroll_usd, self.cfg.starting_bankroll_usd, today, self.cfg.starting_bankroll_usd),
+                )
+                conn.execute(
+                    "INSERT INTO equity_snapshots (strategy, equity_usd, cash_usd, open_value_usd, timestamp) VALUES (?, ?, ?, 0.0, ?)",
+                    (strat, self.cfg.starting_bankroll_usd, self.cfg.starting_bankroll_usd, now),
+                )
+        self.global_kill_switch = False
+        self.strategy_paused = {s: False for s in STRATEGIES}
+        self.cycle_count = 0
+        self.last_error = ""
+        return {"status": "reset", "starting_bankroll_usd": self.cfg.starting_bankroll_usd}
+
     def close_all_positions(self, strategy: str | None = None) -> int:
         with self._conn() as conn:
             if strategy:
