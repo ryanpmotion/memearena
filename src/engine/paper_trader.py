@@ -506,7 +506,18 @@ class PaperTradingEngine:
             return 0
 
         mints = list({p["mint"] for p in positions})
-        market_map = await self.market.fetch_tokens_market_data(mints)
+        preferred_pairs: dict[str, str] = {}
+        for p in positions:
+            url = str(p.get("url") or "").rstrip("/")
+            if "/solana/" in url:
+                pair_id = url.rsplit("/", 1)[-1]
+                if pair_id and pair_id != p["mint"]:
+                    preferred_pairs[p["mint"]] = pair_id
+        market_map = (
+            await self.market.fetch_tokens_market_data(mints, preferred_pairs=preferred_pairs)
+            if preferred_pairs
+            else await self.market.fetch_tokens_market_data(mints)
+        )
         now = time.time()
         rc = self.cfg.risk
         actions = 0

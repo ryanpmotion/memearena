@@ -111,13 +111,36 @@ class LiveMarketClient:
             self._record_health("dexscreener", False, ms, str(exc))
             return []
 
-    async def fetch_tokens_market_data(self, mints: list[str]) -> dict[str, TokenMarketData]:
+    @staticmethod
+    def _pair_rank(
+        m: TokenMarketData, preferred_pair: str = ""
+    ) -> tuple[int, int, int, int, float, float]:
+        """Rank Solana pools: prefer exact open-position pool, else active >=$50k LP pool."""
+        is_preferred = (
+            1
+            if (preferred_pair and m.pair_address and m.pair_address.lower() == preferred_pair.lower())
+            else 0
+        )
+        has_price = 1 if m.price_usd > 0 else 0
+        has_viable_liq = 1 if m.liquidity_usd >= 50_000.0 else 0
+        has_5m_activity = (
+            1 if (has_viable_liq and m.volume_5m_usd > 0.0 and (m.buys_5m + m.sells_5m) > 0) else 0
+        )
+        activity_score = (m.volume_1h_usd + m.volume_5m_usd * 6.0) if has_viable_liq else 0.0
+        return (is_preferred, has_price, has_viable_liq, has_5m_activity, activity_score, m.liquidity_usd)
+
+    async def fetch_tokens_market_data(
+        self,
+        mints: list[str],
+        preferred_pairs: dict[str, str] | None = None,
+    ) -> dict[str, TokenMarketData]:
         """Fetch live Solana pairs for up to 30 mints per batch from DexScreener."""
         unique = [m.strip() for m in dict.fromkeys(mints) if m and len(m.strip()) >= 32]
         result: dict[str, TokenMarketData] = {}
         if not unique:
             return result
 
+        pref = preferred_pairs or {}
         for i in range(0, len(unique), 25):
             chunk = unique[i : i + 25]
             t0 = time.monotonic()
@@ -136,8 +159,9 @@ class LiveMarketClient:
                     parsed = self._parse_pair(p)
                     if not parsed:
                         continue
+                    pref_pair = pref.get(parsed.mint, "")
                     prev = result.get(parsed.mint)
-                    if prev is None or parsed.liquidity_usd > prev.liquidity_usd:
+                    if prev is None or self._pair_rank(parsed, pref_pair) > self._pair_rank(prev, pref_pair):
                         result[parsed.mint] = parsed
             except Exception as exc:
                 ms = int((time.monotonic() - t0) * 1000)

@@ -194,8 +194,9 @@ def analyze(
             f"SOL ${sol_price:.2f}, 1h={sol_regime.get('sol_1h_pct')}%, 5m={sol_regime.get('sol_5m_pct')}%.",
         )
 
-    # 2. Feed health checks
+    # 2. Feed health checks (rugcheck is on-demand per candidate, not polled every cycle)
     expected_ok_feeds = ("dexscreener", "rugcheck", "geckoterminal", "mean_reversion_scan", "helius")
+    periodic_feeds = {"dexscreener", "geckoterminal", "mean_reversion_scan", "helius"}
     for fname in expected_ok_feeds:
         finfo = feeds.get(fname)
         if not finfo:
@@ -208,7 +209,7 @@ def analyze(
             add("WARN", "feeds", f"Feed degraded: {fname} ({status})", err or "Non-ok feed status.")
         if err:
             add("WARN", "feeds", f"Feed error: {fname}", err)
-        if status == "ok" and last_ok > 0 and (now - last_ok) > 600:
+        if fname in periodic_feeds and status == "ok" and last_ok > 0 and (now - last_ok) > 600:
             add("WARN", "feeds", f"Feed stale: {fname}", f"last_ok was {_age_str(now - last_ok)} ago.")
 
     # 3. Strategy activity, starvation & profitability checks

@@ -238,3 +238,100 @@ def test_health_check_parses_sell_reason_gap_down() -> None:
     }
     report = analyze({"status": "ok", "running": True, "cycle_count": 50}, state, None, "http://test")
     assert any("Stop-loss gap-down (Hedwig)" in f["title"] for f in report["findings"])
+
+
+def test_live_market_pair_rank_prefers_active_liquid_pool_and_respects_preferred() -> None:
+    from src.market.live_data import LiveMarketClient
+
+    dead_big = TokenMarketData(
+        mint="MINT1",
+        symbol="STONK",
+        name="STONK",
+        pair_address="DEAD_POOL",
+        price_usd=0.01,
+        liquidity_usd=1_000_024.0,
+        volume_5m_usd=0.0,
+        volume_1h_usd=0.0,
+        buys_5m=0,
+        sells_5m=0,
+    )
+    active_liq = TokenMarketData(
+        mint="MINT1",
+        symbol="STONK",
+        name="STONK",
+        pair_address="ACTIVE_POOL",
+        price_usd=0.01,
+        liquidity_usd=389_798.0,
+        volume_5m_usd=1_169.5,
+        volume_1h_usd=9_854.35,
+        buys_5m=8,
+        sells_5m=7,
+    )
+    tiny_wash = TokenMarketData(
+        mint="MINT1",
+        symbol="STONK",
+        name="STONK",
+        pair_address="WASH_POOL",
+        price_usd=0.01,
+        liquidity_usd=2_000.0,
+        volume_5m_usd=50_000.0,
+        volume_1h_usd=200_000.0,
+        buys_5m=50,
+        sells_5m=50,
+    )
+
+    assert LiveMarketClient._pair_rank(active_liq) > LiveMarketClient._pair_rank(dead_big)
+    assert LiveMarketClient._pair_rank(active_liq) > LiveMarketClient._pair_rank(tiny_wash)
+    assert LiveMarketClient._pair_rank(dead_big) > LiveMarketClient._pair_rank(tiny_wash)
+    # Preferred open-position pool overrides ranking to prevent false LP-drop exits
+    assert LiveMarketClient._pair_rank(dead_big, "DEAD_POOL") > LiveMarketClient._pair_rank(active_liq, "DEAD_POOL")
+
+
+def test_health_check_does_not_flag_ondemand_rugcheck_idle_as_stale() -> None:
+    now = time.time()
+    state = {
+        "engine": {
+            "running": True,
+            "global_kill_switch": False,
+            "cycle_count": 60,
+            "last_cycle_ts": now - 5,
+            "last_cycle_duration_ms": 900,
+            "poll_interval_seconds": 35,
+            "sol_regime": {"regime": "RISK_ON", "sol_price_usd": 61.0, "sol_1h_pct": 0.5, "sol_5m_pct": 0.1},
+            "last_error": "",
+        },
+        "feeds": {
+            "dexscreener": {"status": "ok", "last_ok": now - 5, "error": ""},
+            "rugcheck": {"status": "ok", "last_ok": now - 2000, "error": ""},
+            "geckoterminal": {"status": "ok", "last_ok": now - 5, "error": ""},
+            "mean_reversion_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
+            "helius": {"status": "ok", "last_ok": now - 5, "error": ""},
+        },
+        "strategies": {
+            "mean_reversion": {
+                "equity_usd": 100.0,
+                "total_pnl_pct": 0.0,
+                "total_pnl_usd": 0.0,
+                "closed_trades": 0,
+                "open_positions_count": 1,
+                "blocked_count": 0,
+                "total_fees_usd": 0.0,
+                "win_rate_pct": 0.0,
+                "profit_factor": 0.0,
+                "expectancy_usd": 0.0,
+                "max_drawdown_pct": 0.0,
+                "consecutive_losses": 0,
+                "paused": False,
+            }
+        },
+        "positions": [],
+        "trades": [],
+        "blocked_events": [],
+        "injection_alerts": [],
+        "wallets": [],
+        "recent_wallet_events": [],
+    }
+    report = analyze({"status": "ok", "running": True, "cycle_count": 60}, state, None, "http://test")
+    assert not any("Feed stale: rugcheck" in f["title"] for f in report["findings"])
+    assert report["overall"] == "OK"
+
