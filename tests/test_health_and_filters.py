@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 from src.models import TokenMarketData
 from src.strategies.mean_reversion import MeanReversionStrategy
 from src.strategies.smart_money import SmartMoneyStrategy
+from src.strategies.squeeze_breakout import detect_bb_kc_squeeze
 from src.tools.health_check import analyze
 
 
@@ -335,3 +336,27 @@ def test_health_check_does_not_flag_ondemand_rugcheck_idle_as_stale() -> None:
     assert not any("Feed stale: rugcheck" in f["title"] for f in report["findings"])
     assert report["overall"] == "OK"
 
+
+
+def test_detect_bb_kc_squeeze_breakout_and_fakeout() -> None:
+    # 25 tightly compressed bars (BB contracts well inside KC because H-L range is wide while closes are flat)
+    candles = []
+    for i in range(25):
+        base = 100.0 + (0.05 if i % 2 == 0 else -0.05)
+        candles.append([i * 300, base, base + 0.6, base - 0.6, base, 100.0])
+
+    # Valid breakout bar: closes strongly above upper BB with 3.0x volume expansion
+    valid = candles + [[25 * 300, 100.0, 101.2, 99.95, 101.1, 300.0]]
+    res_ok = detect_bb_kc_squeeze(valid)
+    assert res_ok["was_squeezed"] is True
+    assert res_ok["breakout"] is True
+    assert res_ok["vol_ratio"] >= 1.5
+    assert res_ok["signal"] is True
+
+    # Fakeout bar: low volume (0.8x) -> must reject
+    low_vol = candles + [[25 * 300, 100.0, 101.2, 99.95, 101.1, 80.0]]
+    assert detect_bb_kc_squeeze(low_vol)["signal"] is False
+
+    # Rejected upper wick fakeout: high volume but closes near bottom of candle -> must reject
+    wick = candles + [[25 * 300, 100.0, 102.0, 99.9, 100.25, 300.0]]
+    assert detect_bb_kc_squeeze(wick)["signal"] is False

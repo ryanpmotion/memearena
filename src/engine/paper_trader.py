@@ -14,8 +14,9 @@ from src.models import StrategySignal
 from src.risk.guardrails import RiskGuardrails, dex_swap_fee_bps
 from src.strategies.mean_reversion import MeanReversionStrategy
 from src.strategies.smart_money import SmartMoneyStrategy
+from src.strategies.squeeze_breakout import SqueezeBreakoutStrategy
 
-STRATEGIES = ("mean_reversion", "smart_money")
+STRATEGIES = ("mean_reversion", "smart_money", "squeeze_breakout")
 
 
 class PaperTradingEngine:
@@ -27,6 +28,7 @@ class PaperTradingEngine:
         self.guardrails = RiskGuardrails(config.risk)
         self.market = LiveMarketClient()
         self.rival_strategy = MeanReversionStrategy(self.market)
+        self.breakout_strategy = SqueezeBreakoutStrategy(self.market)
         self.smart_strategy = SmartMoneyStrategy(
             self.market,
             wallets_path=config.wallets_path,
@@ -694,16 +696,18 @@ class PaperTradingEngine:
                 self.sol_regime = await self.market.fetch_sol_regime()
                 social_task = self.rival_strategy.scan()
                 smart_task = self.smart_strategy.scan()
-                (rival_signals, inj_alerts), (smart_signals, _wallet_evts) = await asyncio.gather(
-                    social_task, smart_task
+                breakout_task = self.breakout_strategy.scan()
+                (rival_signals, inj_alerts), (smart_signals, _wallet_evts), (breakout_signals, sqz_alerts) = await asyncio.gather(
+                    social_task, smart_task, breakout_task
                 )
+                all_inj_alerts = inj_alerts + sqz_alerts
 
                 smart_sell_mints = {s.mint for s in smart_signals if s.side == "SELL"}
                 await self._mark_to_market_and_exits(smart_sell_mints)
 
-                if inj_alerts:
+                if all_inj_alerts:
                     with self._conn() as conn:
-                        for al in inj_alerts:
+                        for al in all_inj_alerts:
                             self._record_injection_alert(conn, al)
 
                 # Evaluate BUY signals through identical hard guardrails
@@ -712,6 +716,9 @@ class PaperTradingEngine:
                         if sig.side == "BUY":
                             await self._process_buy_signal(sig)
                     for sig in smart_signals:
+                        if sig.side == "BUY":
+                            await self._process_buy_signal(sig)
+                    for sig in breakout_signals:
                         if sig.side == "BUY":
                             await self._process_buy_signal(sig)
 
@@ -733,6 +740,7 @@ class PaperTradingEngine:
                     "cycle": self.cycle_count,
                     "mean_reversion_signals": len(rival_signals),
                     "smart_signals": len(smart_signals),
+                    "squeeze_breakout_signals": len(breakout_signals),
                     "duration_ms": self.last_cycle_duration_ms,
                 }
             except Exception as exc:
@@ -915,6 +923,7 @@ class PaperTradingEngine:
             "feeds": {
                 **self.market.health,
                 **self.rival_strategy.health,
+                **self.breakout_strategy.health,
                 **self.smart_strategy.health,
             },
             "strategies": strategies_out,
@@ -928,5 +937,6 @@ class PaperTradingEngine:
 
     async def close(self) -> None:
         await self.rival_strategy.close()
+        await self.breakout_strategy.close()
         await self.smart_strategy.close()
         await self.market.close()
