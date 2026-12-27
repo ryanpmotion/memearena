@@ -64,9 +64,11 @@ class RiskConfig:
     trailing_stop_activation_pct: float = 0.28  # Activate trailing stop at +28%
     trailing_stop_distance_pct: float = 0.16    # Wider 16% trail below peak to avoid wicks
     liquidity_drop_exit_pct: float = 0.30   # Emergency rug-guard exit if LP drops >=30% from peak
-    stall_exit_minutes: float = 12.0        # Close stagnant dead bags after 12m if flat + dead vol
-    stall_max_pnl_pct: float = 0.02
-    stall_volume_decay_ratio: float = 0.30
+    stall_exit_minutes: float = 45.0        # Let trades breathe (raised from 12m -> 45m)
+    stall_max_pnl_pct: float = -0.005       # Never stall-exit a slightly green trade into fees
+    stall_volume_decay_ratio: float = 0.15  # Only exit if 5m volume collapses to <=15% of entry
+    smart_exit_min_hold_minutes: float = 15.0  # Ignore flip-bot sells inside first 15m
+    smart_exit_min_pnl_pct: float = 0.04    # Only exit early on whale sell if past fee hurdle (+4%) or down <=-8%
     max_hold_minutes: int = 180             # Time stop: exit stagnant bags after 3h
 
 

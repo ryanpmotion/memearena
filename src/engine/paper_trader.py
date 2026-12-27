@@ -590,7 +590,12 @@ class PaperTradingEngine:
                     exit_reason = f"STALL_EXIT ({age_min:.0f}m flat, vol decayed, {pnl_pct*100:+.1f}%)"
                 elif age_min >= rc.max_hold_minutes:
                     exit_reason = f"TIME_STOP ({age_min:.0f}m held, {pnl_pct*100:+.1f}%)"
-                elif pos["strategy"] == "smart_money" and pos["mint"] in smart_sell_mints:
+                elif (
+                    pos["strategy"] == "smart_money"
+                    and pos["mint"] in smart_sell_mints
+                    and age_min >= rc.smart_exit_min_hold_minutes
+                    and (pnl_pct >= rc.smart_exit_min_pnl_pct or pnl_pct <= -0.08)
+                ):
                     exit_reason = f"SMART_WALLET_EXIT ({pnl_pct*100:+.1f}%)"
 
                 if exit_reason:

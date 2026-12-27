@@ -115,6 +115,8 @@ async def mine_wallets(min_liquidity: float = 50_000.0, max_wallets: int = 8) ->
                 continue
 
             swap_mints: set[str] = set()
+            buys_mints: set[str] = set()
+            sells_mints: set[str] = set()
             swap_cnt = 0
             buy_cnt = 0
             sell_cnt = 0
@@ -128,8 +130,16 @@ async def mine_wallets(min_liquidity: float = 50_000.0, max_wallets: int = 8) ->
                         swap_mints.add(m)
                         if str(tr.get("toUserAccount") or "") == w:
                             buy_cnt += 1
+                            buys_mints.add(m)
                         elif str(tr.get("fromUserAccount") or "") == w:
                             sell_cnt += 1
+                            sells_mints.add(m)
+
+            # Reject high-frequency arbitrage / flip bots that buy AND sell the same
+            # mint repeatedly inside a tiny 15-transaction window.
+            arb_overlap = len(buys_mints & sells_mints)
+            if arb_overlap >= 2 or (swap_cnt >= 14 and len(swap_mints) >= 12):
+                continue
 
             # Filter for active multi-token human/desk traders (not dead, not single-token devs)
             if swap_cnt >= 3 and len(swap_mints) >= 2 and (buy_cnt + sell_cnt) >= 2:

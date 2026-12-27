@@ -230,6 +230,15 @@ class SmartMoneyStrategy:
         if wallet_events:
             self.recent_wallet_events = (wallet_events + self.recent_wallet_events)[:40]
 
+        # Filter out same-batch arb/flip bots: if the SAME wallet both BOUGHT and SOLD
+        # the exact same mint in this single poll window, ignore both events as noise.
+        sides_by_wm: dict[tuple[str, str], set[str]] = {}
+        for ev in wallet_events:
+            sides_by_wm.setdefault((ev["wallet"], ev["mint"]), set()).add(ev["side"])
+        arb_pairs = {k for k, sides in sides_by_wm.items() if "BUY" in sides and "SELL" in sides}
+        if arb_pairs:
+            wallet_events = [ev for ev in wallet_events if (ev["wallet"], ev["mint"]) not in arb_pairs]
+
         # Track convergence (how many distinct smart wallets bought each mint)
         buys_by_mint: dict[str, list[dict[str, Any]]] = {}
         sells_by_mint: dict[str, list[dict[str, Any]]] = {}
