@@ -391,7 +391,9 @@ def analyze(
                         f"Green price move turned negative by fees ({t.get('symbol', '?')})",
                         f"Price {(xp/ep - 1)*100:+.1f}% but net PnL ${pnl:+.2f} ({raw_reason}).",
                     )
-                if pnl_p <= -30.0 or ("STOP_LOSS" in raw_reason and pnl_p <= -26.0):
+                trade_ts = float(t.get("timestamp") or 0.0)
+                is_stale_trade = trade_ts > 0.0 and (now - trade_ts) > 21600.0
+                if (not is_stale_trade) and (pnl_p <= -30.0 or ("STOP_LOSS" in raw_reason and pnl_p <= -26.0)):
                     add(
                         "WARN",
                         sname,

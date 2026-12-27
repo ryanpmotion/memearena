@@ -560,3 +560,79 @@ def test_smart_money_auto_mutes_wallet_after_two_distinct_flips(tmp_path: Path) 
     assert strat._poll_wallet_helius.await_count == 0
     asyncio.run(strat.close())
 
+
+
+def test_1h_swing_relaxes_5m_flow_but_keeps_ghost_and_safety_gates() -> None:
+    from src.config import RiskConfig
+    from src.models import RugCheckReport, StrategySignal, TokenMarketData
+    from src.risk.guardrails import RiskGuardrails
+
+    gr = RiskGuardrails(RiskConfig())
+    mkt = TokenMarketData(
+        mint="So11111111111111111111111111111111111111112",
+        symbol="TEST",
+        name="Test Coin",
+        price_usd=1.0,
+        liquidity_usd=200_000.0,
+        volume_5m_usd=900.0,  # Below $2,500 fast gate, above $500 1h swing ghost gate
+        volume_1h_usd=25_000.0,
+        pair_age_minutes=500.0,
+        price_change_5m_pct=-0.3,
+        price_change_1h_pct=-4.0,
+        buys_5m=3,
+        sells_5m=6,
+        dex_id="raydium",
+    )
+    rug = RugCheckReport(
+        mint=mkt.mint,
+        available=True,
+        score=100,
+        mint_authority_active=False,
+        freeze_authority_active=False,
+        top10_holders_pct=30.0,
+        single_holder_pct=5.0,
+        risks=[],
+    )
+    sig = StrategySignal(
+        strategy="rsi_swing",
+        mint=mkt.mint,
+        symbol=mkt.symbol,
+        name=mkt.name,
+        side="BUY",
+        confidence=0.7,
+        source="ohlcv_1h_rsi_swing",
+        reason="1h RSI oversold turn",
+        market=mkt,
+        timestamp=time.time(),
+    )
+    dec = gr.evaluate_buy(
+        signal=sig,
+        equity_usd=100.0,
+        cash_usd=100.0,
+        open_positions=[],
+        daily_pnl_usd=0.0,
+        day_start_equity_usd=100.0,
+        consecutive_losses=0,
+        last_loss_ts=0.0,
+        last_token_trade_ts=None,
+        rug_report=rug,
+        kill_switch_active=False,
+    )
+    assert dec.approved is True
+
+    # Same signal on smart_money still gets blocked by 5m flow/volume gates
+    sig_sm = StrategySignal(**{**sig.__dict__, "strategy": "smart_money"})
+    dec_sm = gr.evaluate_buy(
+        signal=sig_sm,
+        equity_usd=100.0,
+        cash_usd=100.0,
+        open_positions=[],
+        daily_pnl_usd=0.0,
+        day_start_equity_usd=100.0,
+        consecutive_losses=0,
+        last_loss_ts=0.0,
+        last_token_trade_ts=None,
+        rug_report=rug,
+        kill_switch_active=False,
+    )
+    assert dec_sm.approved is False

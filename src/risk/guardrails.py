@@ -148,11 +148,13 @@ class RiskGuardrails:
                 f"BLOCKED_LOW_LIQUIDITY: ${m.liquidity_usd:,.0f} < ${self.cfg.min_liquidity_usd:,.0f}"
             )
 
-        vol5_ok = m.volume_5m_usd >= self.cfg.min_volume_5m_usd
+        is_1h_swing = signal.strategy in ("rsi_swing", "bb_reclaim")
+        min_vol5 = 500.0 if is_1h_swing else self.cfg.min_volume_5m_usd
+        vol5_ok = m.volume_5m_usd >= min_vol5
         checks["min_volume_5m_ok"] = vol5_ok
         if not vol5_ok:
             reasons.append(
-                f"BLOCKED_LOW_VOLUME_5M: ${m.volume_5m_usd:,.0f} < ${self.cfg.min_volume_5m_usd:,.0f}"
+                f"BLOCKED_LOW_VOLUME_5M: ${m.volume_5m_usd:,.0f} < ${min_vol5:,.0f}"
             )
 
         vol1h_ok = m.volume_1h_usd >= self.cfg.min_volume_1h_usd
@@ -177,7 +179,7 @@ class RiskGuardrails:
             )
 
         buy_sell_ratio = m.buys_5m / max(m.sells_5m, 1)
-        bs_ok = (m.buys_5m >= 5) and (buy_sell_ratio >= self.cfg.min_buy_sell_ratio_5m)
+        bs_ok = True if is_1h_swing else ((m.buys_5m >= 5) and (buy_sell_ratio >= self.cfg.min_buy_sell_ratio_5m))
         checks["buy_pressure_ok"] = bs_ok
         if not bs_ok:
             reasons.append(
