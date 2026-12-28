@@ -28,6 +28,20 @@
       "weight": 1.3,
       "enabled": true,
       "notes": "Live-mined & 25-TX Helius vetted from $GOAT (Raydium): active 15m ago, 8.16h span, 6 tokens, 7B/11S, min flip 3,360s (56m), median hold 81.4m."
+    },
+    {
+      "address": "H4De3GUHEeZFrxjgUupqnvUExXPRA3RbR9tqomjYprd9",
+      "label": "MidLiq Swing #5",
+      "weight": 1.2,
+      "enabled": true,
+      "notes": "Live-mined & 25-TX Helius vetted (2026-12-28) from $ASC ($81k LP): active 0.0h ago, 38.4h span, 6 tokens, 6B/12S, 0 quick flips, min flip 27.6m."
+    },
+    {
+      "address": "24LxUByK4rQzJRW4qFmaoA3nbKt21YdoQwhEaywtSsC2",
+      "label": "DOG Swing #6",
+      "weight": 1.1,
+      "enabled": true,
+      "notes": "Live-mined & 25-TX Helius vetted (2026-12-28) from $DOG ($463k LP): active 3.9h ago, 46.8h span, 2 tokens, 1B/2S, 0 quick flips, min flip 124.1m."
     }
   ]
 }

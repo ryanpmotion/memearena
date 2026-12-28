@@ -766,3 +766,21 @@ def test_health_check_monitors_gecko_dedups_findings_and_requires_repeated_flips
     r3 = analyze({"status": "ok", "running": True, "cycle_count": 100}, state, prev, "http://test")
     assert any("Repeated arb/flip-bot" in f["title"] for f in r3["findings"])
     assert r3["new_finding_count"] == 1
+
+
+def test_ohlcv_1h_cache_persists_to_disk(tmp_path: Path) -> None:
+    from src.strategies.ohlcv_cache import SharedOhlcv1hClient
+
+    cache_file = tmp_path / "ohlcv_1h_cache.json"
+    c1 = SharedOhlcv1hClient(cache_path=cache_file)
+    sample = [[1700000000.0, 1.0, 1.1, 0.9, 1.05, 500.0]]
+    c1._ohlcv_cache["PAIR_TEST"] = (time.time(), sample)
+    c1._save_cache_to_disk()
+    assert cache_file.exists()
+
+    # New instance after restart immediately restores warm candles
+    c2 = SharedOhlcv1hClient(cache_path=cache_file)
+    assert "PAIR_TEST" in c2._ohlcv_cache
+    assert c2._ohlcv_cache["PAIR_TEST"][1] == sample
+    asyncio.run(c1.close())
+    asyncio.run(c2.close())

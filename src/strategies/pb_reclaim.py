@@ -96,7 +96,7 @@ class PbReclaimStrategy:
     async def scan(self) -> tuple[list[StrategySignal], list[dict[str, Any]]]:
         now = time.time()
         pool_map = await self.ohlcv.discover_liquid_pools(min_lp=100_000.0)
-        mints = list(pool_map.keys())[:45]
+        mints = list(pool_map.keys())[:90]
         market_map = await self.market.fetch_tokens_market_data(mints)
 
         signals: list[StrategySignal] = []
@@ -110,7 +110,7 @@ class PbReclaimStrategy:
             reverse=True,
         )
 
-        for mint, mkt in ranked[:28]:
+        for mint, mkt in ranked[:50]:
             if mkt.liquidity_usd < 100_000.0 or mkt.pair_age_minutes < 180.0:
                 continue
             dex_lower = (mkt.dex_id or "").lower()
