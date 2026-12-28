@@ -8,6 +8,15 @@ import httpx
 from src.market.live_data import USER_AGENT
 
 LOW_FEE_DEXES = ("raydium", "orca", "meteora")
+EXCLUDED_BASE_SYMBOLS = frozenset({
+    # Majors / stables / wrapped assets
+    "SOL", "WSOL", "USDC", "USDT", "WBTC", "CBBTC", "ETH", "WETH", "RNDR", "RENDER",
+    # Liquid staking tokens (LSTs) — trigger RugCheck DANGER & aren't meme swings
+    "JITOSOL", "MSOL", "BSOL", "JUPSOL", "BONKSOL", "DSOL", "INF", "STSOL", "HSOL",
+    "VSOL", "PSOL", "BNSOL",
+    # Protocol / DEX governance tokens (treasury/vesting wallets trip concentration gates)
+    "JUP", "RAY", "ORCA", "JLP", "ORE", "JTO", "PYTH",
+})
 GECKO_HEADERS = {
     "User-Agent": USER_AGENT,
     "Accept": "application/json;version=20230203",
@@ -17,7 +26,7 @@ GECKO_HEADERS = {
 class SharedOhlcv1hClient:
     """Shared polite 1h OHLCV cache for liquid Solana pools (zero duplicate API calls)."""
 
-    def __init__(self, cache_ttl: float = 1200.0, pool_ttl: float = 600.0) -> None:
+    def __init__(self, cache_ttl: float = 2700.0, pool_ttl: float = 1800.0) -> None:
         self.cache_ttl = cache_ttl
         self.pool_ttl = pool_ttl
         self._client = httpx.AsyncClient(
@@ -49,7 +58,7 @@ class SharedOhlcv1hClient:
         pool_map: dict[str, str] = {}
         best_liq: dict[str, float] = {}
         queries = (
-            "BONK", "WIF", "POPCAT", "FARTCOIN", "BOME", "MEW", "JUP", "RAY",
+            "BONK", "WIF", "POPCAT", "FARTCOIN", "BOME", "MEW",
             "TRUMP", "GOAT", "SPX", "GRIFFAIN", "CHILLGUY", "PIPPIN", "SOLC",
             "raydium", "orca", "meteora",
         )
@@ -71,7 +80,7 @@ class SharedOhlcv1hClient:
                     if quote_sym not in ("SOL", "WSOL", "USDC", "USDT"):
                         continue
                     base_sym = str((p.get("baseToken") or {}).get("symbol") or "").upper()
-                    if base_sym in ("SOL", "WSOL", "USDC", "USDT", "JITOSOL", "MSOL", "BSOL", "WBTC", "CBBTC", "ETH"):
+                    if base_sym in EXCLUDED_BASE_SYMBOLS:
                         continue
                     liq = float((p.get("liquidity") or {}).get("usd") or 0.0)
                     if liq < min_lp:
@@ -102,8 +111,8 @@ class SharedOhlcv1hClient:
             return cached[1], False
         if not allow_network or now < self._backoff_until:
             return (cached[1] if cached else []), False
-        # Polite minimum gap between GeckoTerminal calls
-        if (now - self._last_net_fetch_ts) < 2.2:
+        # Polite minimum gap between GeckoTerminal calls (~5 calls/min max to avoid 429s)
+        if (now - self._last_net_fetch_ts) < 12.0:
             return (cached[1] if cached else []), False
         self._last_net_fetch_ts = now
         try:

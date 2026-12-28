@@ -29,7 +29,7 @@ class PaperTradingEngine:
         self.db_path: Path = config.db_path
         self.guardrails = RiskGuardrails(config.risk)
         self.market = LiveMarketClient()
-        self.ohlcv_1h = SharedOhlcv1hClient(cache_ttl=1200.0, pool_ttl=600.0)
+        self.ohlcv_1h = SharedOhlcv1hClient(cache_ttl=2700.0, pool_ttl=1800.0)
         self.rival_strategy = RsiSwingStrategy(self.market, self.ohlcv_1h)
         self.breakout_strategy = BbReclaimStrategy(self.market, self.ohlcv_1h)
         self.smart_strategy = SmartMoneyStrategy(
@@ -601,7 +601,7 @@ class PaperTradingEngine:
                     elif pos["mint"] in signal_exit_mints.get(pos["strategy"], set()):
                         tag = "RSI_SWING_EXIT" if pos["strategy"] == "rsi_swing" else "BB_UPPER_EXIT"
                         exit_reason = f"{tag} ({pnl_pct*100:+.1f}%)"
-                    elif age_min >= 2160.0:  # 36h swing max hold
+                    elif age_min >= rc.swing_max_hold_minutes:  # configurable 1h swing max hold (default 24h)
                         exit_reason = f"TIME_STOP ({age_min/60.0:.1f}h held, {pnl_pct*100:+.1f}%)"
                 elif pnl_pct <= -rc.stop_loss_pct:
                     exit_reason = f"STOP_LOSS ({pnl_pct*100:.1f}%)"
@@ -659,16 +659,27 @@ class PaperTradingEngine:
         if self.strategy_paused.get(signal.strategy, False):
             return
         now = time.time()
-        # Skip mints that recently failed hard on-chain RugCheck safety checks (15m TTL)
+        # Skip mints that recently failed hard on-chain RugCheck safety checks (6h TTL)
         # so we don't spam RugCheck API or duplicate blocked_events every 35s cycle.
         if self._rug_reject_cache.get(signal.mint, 0.0) > now:
             return
         if len(self._rug_reject_cache) > 200:
             self._rug_reject_cache = {m: exp for m, exp in self._rug_reject_cache.items() if exp > now}
+        with self._conn() as conn:
+            p_check = self._get_portfolio_state(conn, signal.strategy)
+            # Don't re-log ALREADY_OPEN spam every 35s cycle for tokens we already hold
+            if any(pos["mint"] == signal.mint for pos in p_check["positions"]):
+                return
+            # Portfolio-level duplicate-mint cap across strategies to avoid 2x-3x correlated exposure
+            holders = conn.execute(
+                "SELECT COUNT(DISTINCT strategy) AS cnt FROM positions WHERE mint=?",
+                (signal.mint,),
+            ).fetchone()
+            if holders and int(holders["cnt"]) >= self.cfg.risk.max_strategies_per_mint:
+                return
         rug_report = await self.market.fetch_rugcheck(signal.mint)
         with self._conn() as conn:
             p = self._get_portfolio_state(conn, signal.strategy)
-            # Don't re-log ALREADY_OPEN spam every 35s cycle for tokens we already hold
             if any(pos["mint"] == signal.mint for pos in p["positions"]):
                 return
             cd_row = conn.execute(
@@ -707,7 +718,7 @@ class PaperTradingEngine:
                     "BLOCKED_RUGCHECK_RISK_LABEL",
                 )
                 if any(tag in reason_str for tag in hard_rug_tags):
-                    self._rug_reject_cache[signal.mint] = now + 900.0
+                    self._rug_reject_cache[signal.mint] = now + 21600.0  # 6h negative cache
                 is_inj = not decision.checks.get("injection_shield_pass", True)
                 self._record_blocked(
                     conn,

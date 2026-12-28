@@ -25,6 +25,7 @@ class RiskConfig:
     min_position_usd: float = 2.00          # Skip dust trades under $2
     max_portfolio_exposure_pct: float = 0.40  # Max 40% deployed ($40), >=60% cash reserve
     max_open_positions: int = 5             # Max concurrent positions per strategy
+    max_strategies_per_mint: int = 1        # Portfolio-level duplicate-mint cap across strategies
     daily_loss_limit_pct: float = 0.12      # -12% daily equity drop triggers circuit breaker
     max_consecutive_losses: int = 4         # Pause new entries after 4 straight losing exits
     loss_cooldown_seconds: int = 1800       # 30m pause after hitting consecutive loss limit
@@ -72,6 +73,7 @@ class RiskConfig:
     smart_exit_min_hold_minutes: float = 15.0  # Ignore flip-bot sells inside first 15m
     smart_exit_min_pnl_pct: float = 0.04    # Only exit early on whale sell if past fee hurdle (+4%) or down <=-8%
     max_hold_minutes: int = 180             # Time stop: exit stagnant bags after 3h
+    swing_max_hold_minutes: int = 1440      # 24h max hold for 1h swing strategies (capital rotation)
 
 
 @dataclass(frozen=True)

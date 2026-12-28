@@ -78,7 +78,7 @@ def test_health_check_detects_ok_and_starvation() -> None:
         },
         "feeds": {
             name: {"status": "ok", "last_ok": now - 5, "error": ""}
-            for name in ("dexscreener", "rugcheck", "rsi_swing_scan", "bb_reclaim_scan", "helius")
+            for name in ("dexscreener", "rugcheck", "geckoterminal_1h", "rsi_swing_scan", "bb_reclaim_scan", "helius")
         },
         "strategies": {
             "mean_reversion": {
@@ -209,7 +209,7 @@ def test_health_check_parses_sell_reason_gap_down() -> None:
         },
         "feeds": {
             name: {"status": "ok", "last_ok": now - 5, "error": ""}
-            for name in ("dexscreener", "rugcheck", "rsi_swing_scan", "bb_reclaim_scan", "helius")
+            for name in ("dexscreener", "rugcheck", "geckoterminal_1h", "rsi_swing_scan", "bb_reclaim_scan", "helius")
         },
         "strategies": {
             "mean_reversion": {
@@ -304,6 +304,7 @@ def test_health_check_does_not_flag_ondemand_rugcheck_idle_as_stale() -> None:
         "feeds": {
             "dexscreener": {"status": "ok", "last_ok": now - 5, "error": ""},
             "rugcheck": {"status": "ok", "last_ok": now - 2000, "error": ""},
+            "geckoterminal_1h": {"status": "ok", "last_ok": now - 1800, "error": ""},
             "rsi_swing_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
             "bb_reclaim_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
             "helius": {"status": "ok", "last_ok": now - 5, "error": ""},
@@ -636,3 +637,130 @@ def test_1h_swing_relaxes_5m_flow_but_keeps_ghost_and_safety_gates() -> None:
         kill_switch_active=False,
     )
     assert dec_sm.approved is False
+
+
+def test_excluded_base_symbols_blocks_lsts_and_governance_tokens() -> None:
+    from src.strategies.ohlcv_cache import EXCLUDED_BASE_SYMBOLS
+
+    for sym in ("JUPSOL", "JITOSOL", "MSOL", "RAY", "JUP", "ORCA", "JLP", "ORE"):
+        assert sym in EXCLUDED_BASE_SYMBOLS
+
+
+def test_paper_engine_blocks_duplicate_mint_across_strategies(tmp_path: Path) -> None:
+    from src.config import AppConfig
+    from src.engine.paper_trader import PaperTradingEngine
+    from src.models import StrategySignal
+
+    cfg = AppConfig(db_path=tmp_path / "test.db", wallets_path=tmp_path / "wallets.json")
+    engine = PaperTradingEngine(cfg)
+    mkt = TokenMarketData(
+        mint="MINT_USELESS",
+        symbol="USELESS",
+        name="USELESS",
+        dex_id="raydium",
+        price_usd=0.11,
+        liquidity_usd=2_000_000.0,
+        volume_5m_usd=10_000.0,
+        volume_1h_usd=100_000.0,
+        pair_age_minutes=500.0,
+        buys_5m=20,
+        sells_5m=10,
+    )
+    sig_rsi = StrategySignal(
+        strategy="rsi_swing",
+        mint="MINT_USELESS",
+        symbol="USELESS",
+        name="USELESS",
+        side="BUY",
+        confidence=0.8,
+        source="ohlcv_1h_rsi_swing",
+        reason="test",
+        market=mkt,
+        timestamp=time.time(),
+    )
+    with engine._conn() as conn:
+        engine._execute_buy(conn, sig_rsi, 7.0)
+
+    # Second strategy (bb_reclaim) must skip because max_strategies_per_mint=1
+    engine.market.fetch_rugcheck = AsyncMock()
+    sig_bb = StrategySignal(**{**sig_rsi.__dict__, "strategy": "bb_reclaim", "source": "ohlcv_1h_bb_reclaim"})
+    asyncio.run(engine._process_buy_signal(sig_bb))
+    assert engine.market.fetch_rugcheck.await_count == 0
+    with engine._conn() as conn:
+        cnt = conn.execute("SELECT COUNT(*) FROM positions WHERE mint='MINT_USELESS'").fetchone()[0]
+    assert cnt == 1
+    asyncio.run(engine.close())
+
+
+def test_health_check_monitors_gecko_dedups_findings_and_requires_repeated_flips() -> None:
+    now = time.time()
+    state = {
+        "engine": {
+            "running": True,
+            "global_kill_switch": False,
+            "cycle_count": 100,
+            "last_cycle_ts": now - 5,
+            "last_cycle_duration_ms": 900,
+            "poll_interval_seconds": 35,
+            "sol_regime": {"regime": "RISK_ON", "sol_price_usd": 60.0, "sol_1h_pct": 0.1, "sol_5m_pct": 0.1},
+            "last_error": "",
+        },
+        "feeds": {
+            "dexscreener": {"status": "ok", "last_ok": now - 5, "error": ""},
+            "rugcheck": {"status": "ok", "last_ok": now - 5, "error": ""},
+            "geckoterminal_1h": {"status": "degraded", "last_ok": now - 500, "error": "HTTP 429"},
+            "rsi_swing_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
+            "bb_reclaim_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
+            "helius": {"status": "ok", "last_ok": now - 5, "error": ""},
+        },
+        "strategies": {
+            "rsi_swing": {
+                "equity_usd": 100.0,
+                "total_pnl_pct": 0.0,
+                "total_pnl_usd": 0.0,
+                "closed_trades": 0,
+                "open_positions_count": 1,
+                "blocked_count": 0,
+                "total_fees_usd": 0.0,
+                "win_rate_pct": 0.0,
+                "profit_factor": 0.0,
+                "expectancy_usd": 0.0,
+                "max_drawdown_pct": 0.0,
+                "consecutive_losses": 0,
+                "paused": False,
+            }
+        },
+        "positions": [],
+        "trades": [],
+        "blocked_events": [],
+        "injection_alerts": [],
+        "wallets": [],
+        "recent_wallet_events": [
+            {"label": "SwingW", "mint": "MINT_A", "side": "BUY", "timestamp": now - 100},
+            {"label": "SwingW", "mint": "MINT_A", "side": "SELL", "timestamp": now - 20},
+        ],
+    }
+    r1 = analyze({"status": "ok", "running": True, "cycle_count": 100}, state, None, "http://test")
+    assert any("geckoterminal_1h" in f["title"] for f in r1["findings"])
+    # Single isolated flip should NOT trigger WARN
+    assert not any("flip-bot" in f["title"] for f in r1["findings"])
+    assert r1["new_finding_count"] == len(r1["findings"])
+
+    # Second run with identical findings -> 0 new findings
+    prev = {
+        "checked_at": now - 3600,
+        "cycle_count": 50,
+        "finding_keys": r1["finding_keys"],
+        "strategies": {},
+    }
+    r2 = analyze({"status": "ok", "running": True, "cycle_count": 100}, state, prev, "http://test")
+    assert r2["new_finding_count"] == 0
+
+    # Adding a second flip on a different mint triggers repeated flip-bot WARN
+    state["recent_wallet_events"].extend([
+        {"label": "SwingW", "mint": "MINT_B", "side": "BUY", "timestamp": now - 120},
+        {"label": "SwingW", "mint": "MINT_B", "side": "SELL", "timestamp": now - 30},
+    ])
+    r3 = analyze({"status": "ok", "running": True, "cycle_count": 100}, state, prev, "http://test")
+    assert any("Repeated arb/flip-bot" in f["title"] for f in r3["findings"])
+    assert r3["new_finding_count"] == 1

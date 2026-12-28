@@ -36,10 +36,12 @@ jobs:
           TARGET_URL: https://memearena-7acn.onrender.com
         run: |
           set +e
-          python3 -m src.tools.health_check --url "$TARGET_URL"
+          python3 -m src.tools.health_check --url "$TARGET_URL" --json > /tmp/health_report.json
           RC=$?
           set -e
+          NEW_CNT=$(python3 -c 'import json; print(json.load(open("/tmp/health_report.json")).get("new_finding_count", 0))' 2>/dev/null || echo "0")
           echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
+          echo "new_findings=$NEW_CNT" >> "$GITHUB_OUTPUT"
           if [ -f data/health_report_latest.md ]; then
             cat data/health_report_latest.md >> "$GITHUB_STEP_SUMMARY"
           else
@@ -51,15 +53,17 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           CHECK_RC: ${{ steps.check.outputs.exit_code }}
+          NEW_FINDINGS: ${{ steps.check.outputs.new_findings }}
         run: |
           python3 - <<'PY'
           import datetime, json, os, urllib.request
           from pathlib import Path
 
           rc = int(os.environ.get("CHECK_RC", "0"))
+          new_cnt = int(os.environ.get("NEW_FINDINGS", "0"))
           hour_utc = datetime.datetime.now(datetime.timezone.utc).hour
-          # Alert on WARN/CRITICAL immediately, plus a daily 13:00 UTC (~8 AM ET) OK heartbeat
-          if rc == 0 and hour_utc != 13:
+          # Alert immediately on CRITICAL or NEW/escalated findings, plus a daily 13:00 UTC (~8 AM ET) heartbeat
+          if rc < 2 and new_cnt == 0 and hour_utc != 13:
               raise SystemExit(0)
 
           report_path = Path("data/health_report_latest.md")

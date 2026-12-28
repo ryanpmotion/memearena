@@ -194,8 +194,8 @@ def analyze(
             f"SOL ${sol_price:.2f}, 1h={sol_regime.get('sol_1h_pct')}%, 5m={sol_regime.get('sol_5m_pct')}%.",
         )
 
-    # 2. Feed health checks (rugcheck is on-demand per candidate, not polled every cycle)
-    expected_ok_feeds = ("dexscreener", "rugcheck", "rsi_swing_scan", "bb_reclaim_scan", "helius")
+    # 2. Feed health checks (rugcheck is on-demand per candidate, geckoterminal_1h has a 45m cache TTL)
+    expected_ok_feeds = ("dexscreener", "rugcheck", "geckoterminal_1h", "rsi_swing_scan", "bb_reclaim_scan", "helius")
     periodic_feeds = {"dexscreener", "rsi_swing_scan", "bb_reclaim_scan", "helius"}
     for fname in expected_ok_feeds:
         finfo = feeds.get(fname)
@@ -444,20 +444,27 @@ def analyze(
         if mint and side in ("BUY", "SELL") and ts > 0:
             by_wallet_mint[(lbl, mint)].append((side, ts))
 
-    flip_bots: list[str] = []
+    flips_by_wallet: dict[str, list[str]] = collections.defaultdict(list)
     for (lbl, mint), evs in by_wallet_mint.items():
         buys = [t for s, t in evs if s == "BUY"]
         sells = [t for s, t in evs if s == "SELL"]
         for bt in buys:
             for st in sells:
                 if abs(st - bt) <= 600:
-                    flip_bots.append(f"{lbl} flipped {mint[:8]}... within {abs(st - bt):.0f}s")
+                    flips_by_wallet[lbl].append(f"{mint[:8]}... within {abs(st - bt):.0f}s")
                     break
-            if flip_bots and flip_bots[-1].startswith(f"{lbl} flipped {mint[:8]}"):
+            if flips_by_wallet[lbl] and flips_by_wallet[lbl][-1].startswith(f"{mint[:8]}..."):
                 break
 
-    for msg in flip_bots[:5]:
-        add("WARN", "wallets", "Possible arb/flip-bot activity in tracked wallet", msg)
+    # Only WARN on repeated flip-bot behavior (>=2 flips); single isolated rebalance is noisy
+    for lbl, wallet_flips in flips_by_wallet.items():
+        if len(wallet_flips) >= 2:
+            add(
+                "WARN",
+                "wallets",
+                f"Repeated arb/flip-bot activity in tracked wallet: {lbl}",
+                f"{len(wallet_flips)} quick flips: " + ", ".join(wallet_flips[:3]),
+            )
 
     for w in wallets:
         if not w.get("enabled", True):
@@ -483,6 +490,18 @@ def analyze(
             f"Latest: {injection_alerts[0].get('symbol', '?')} flags={injection_alerts[0].get('flags')}",
         )
 
+    # Tag findings as NEW vs persistent compared to the previous check (for alert deduplication)
+    prev_keys = set(prev.get("finding_keys") or []) if prev is not None else set()
+    finding_keys: list[str] = []
+    new_finding_count = 0
+    for f in findings:
+        key = f"{f['severity']}:{f['category']}:{f['title']}"
+        finding_keys.append(key)
+        is_new = key not in prev_keys
+        f["is_new"] = is_new
+        if is_new:
+            new_finding_count += 1
+
     # Overall status
     max_sev = max((SEVERITY_ORDER[f["severity"]] for f in findings), default=0)
     overall = {0: "OK", 1: "WARN", 2: "CRITICAL"}[max_sev]
@@ -500,6 +519,8 @@ def analyze(
         "closed_trades_total": len(trades),
         "strategies": strat_summary,
         "findings": findings,
+        "finding_keys": finding_keys,
+        "new_finding_count": new_finding_count,
     }
 
 
@@ -530,10 +551,12 @@ def render_markdown(report: dict[str, Any]) -> str:
     if not findings:
         lines.append("## Findings\n- ✅ No bugs, stalls, or irregularities detected.")
     else:
-        lines.append(f"## Findings ({len(findings)})")
+        new_cnt = report.get("new_finding_count", len(findings))
+        lines.append(f"## Findings ({len(findings)}, {new_cnt} new)")
         for f in findings:
             icon = "🔴" if f["severity"] == "CRITICAL" else "🟡"
-            lines.append(f"- {icon} **[{f['severity']}] ({f['category']}) {f['title']}** — {f['detail']}")
+            badge = " `[NEW]`" if f.get("is_new") else ""
+            lines.append(f"- {icon} **[{f['severity']}] ({f['category']}) {f['title']}**{badge} — {f['detail']}")
     return "\n".join(lines) + "\n"
 
 
@@ -584,6 +607,8 @@ def main() -> int:
             "cycle_count": report["cycle_count"],
             "strategies": report["strategies"],
             "finding_count": len(report["findings"]),
+            "finding_keys": report.get("finding_keys", []),
+            "new_finding_count": report.get("new_finding_count", len(report["findings"])),
         }
         _append_history(history_entry)
         REPORT_PATH.write_text(render_markdown(report), encoding="utf-8")
