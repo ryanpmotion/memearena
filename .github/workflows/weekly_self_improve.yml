@@ -1,0 +1,40 @@
+name: MemeArena Weekly Self-Improvement Lab
+
+on:
+  schedule:
+    # Runs every Sunday at 14:00 UTC (~9 AM ET) with 0 LLM tokens
+    - cron: "0 14 * * 0"
+  workflow_dispatch:
+
+jobs:
+  self-improve-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install minimal dependencies
+        run: pip install --quiet httpx
+
+      - name: Refresh 180d multi-regime dataset & run Champion/Challenger tournament
+        run: |
+          python3 -m src.research.auto_tuner --refresh | tee /tmp/lab_out.txt
+          {
+            echo "## Weekly Self-Improvement Lab Leaderboard"
+            echo '```'
+            cat /tmp/lab_out.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload leaderboard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-leaderboard
+          path: data/lab_leaderboard.json
+          retention-days: 30
