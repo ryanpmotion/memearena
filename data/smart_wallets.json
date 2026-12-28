@@ -40,8 +40,8 @@
       "address": "24LxUByK4rQzJRW4qFmaoA3nbKt21YdoQwhEaywtSsC2",
       "label": "DOG Swing #6",
       "weight": 1.1,
-      "enabled": true,
-      "notes": "Live-mined & 25-TX Helius vetted (2026-12-28) from $DOG ($463k LP): active 3.9h ago, 46.8h span, 2 tokens, 1B/2S, 0 quick flips, min flip 124.1m."
+      "enabled": false,
+      "notes": "Disabled in 2026-12-28 live health audit: 3 quick flips (72puLt71... 0s x2 same-TX arb, 7YaZQG1K... 269s)."
     }
   ]
 }

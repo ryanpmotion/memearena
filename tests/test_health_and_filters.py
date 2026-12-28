@@ -784,3 +784,73 @@ def test_ohlcv_1h_cache_persists_to_disk(tmp_path: Path) -> None:
     assert c2._ohlcv_cache["PAIR_TEST"][1] == sample
     asyncio.run(c1.close())
     asyncio.run(c2.close())
+
+
+def test_completed_1h_candles_drops_forming_bar_only() -> None:
+    from src.strategies.ohlcv_cache import completed_1h_candles
+
+    now = 1_798_500_000.0
+    closed_bar = [now - 7200.0, 1.0, 1.1, 0.9, 1.05, 1000.0]
+    prev_bar = [now - 3600.0, 1.05, 1.15, 1.0, 1.1, 1200.0]
+    forming_bar = [now - 600.0, 1.1, 1.12, 1.09, 1.11, 150.0]  # only 10m elapsed
+
+    trimmed = completed_1h_candles([closed_bar, prev_bar, forming_bar], now=now)
+    assert len(trimmed) == 2
+    assert trimmed[-1] == prev_bar
+
+    # If last bar is already completed (>=3600s old), keep all
+    assert len(completed_1h_candles([closed_bar, prev_bar], now=now)) == 2
+
+    # Synthetic unit-test timestamps (< year 2020) are untouched
+    synth = [[0.0, 1, 1, 1, 1, 10], [3600.0, 1, 1, 1, 1, 10]]
+    assert completed_1h_candles(synth, now=now) == synth
+
+
+def test_geckoterminal_429_escalates_exponentially_and_resets(tmp_path: Path) -> None:
+    import httpx
+    from src.strategies.ohlcv_cache import SharedOhlcv1hClient
+
+    async def _run() -> None:
+        client = SharedOhlcv1hClient(cache_path=tmp_path / "c.json")
+        calls = {"n": 0}
+
+        async def fake_get(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                return httpx.Response(429, headers={})
+            return httpx.Response(
+                200,
+                json={"data": {"attributes": {"ohlcv_list": [[1700003600, 1, 1.2, 0.9, 1.1, 500]]}}},
+            )
+
+        client._client.get = fake_get  # type: ignore[method-assign]
+        await client.get_1h_candles("PAIR1")
+        assert client._consecutive_429 == 1
+        assert "180s" in client.health["error"]
+
+        # Force retry past backoff and spacing -> 2nd 429 escalates to 360s
+        client._backoff_until = 0.0
+        client._last_net_fetch_ts = 0.0
+        await client.get_1h_candles("PAIR1")
+        assert client._consecutive_429 == 2
+        assert "360s" in client.health["error"]
+
+        # 200 OK resets consecutive streak
+        client._backoff_until = 0.0
+        client._last_net_fetch_ts = 0.0
+        candles, used_net = await client.get_1h_candles("PAIR1")
+        assert used_net is True and len(candles) == 1
+        assert client._consecutive_429 == 0
+        assert client.health["status"] == "ok"
+        await client.close()
+
+    asyncio.run(_run())
+
+
+def test_dog_swing_6_disabled_in_smart_wallets() -> None:
+    import json
+
+    wallets = json.loads(Path("data/smart_wallets.json").read_text(encoding="utf-8"))["wallets"]
+    dog = [w for w in wallets if w["address"] == "24LxUByK4rQzJRW4qFmaoA3nbKt21YdoQwhEaywtSsC2"]
+    assert len(dog) == 1
+    assert dog[0]["enabled"] is False

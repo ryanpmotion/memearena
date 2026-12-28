@@ -6,7 +6,7 @@ from typing import Any
 from src.market.live_data import LiveMarketClient
 from src.models import StrategySignal
 from src.security.sanitizer import sanitize_many
-from src.strategies.ohlcv_cache import LOW_FEE_DEXES, SharedOhlcv1hClient
+from src.strategies.ohlcv_cache import LOW_FEE_DEXES, SharedOhlcv1hClient, completed_1h_candles
 
 
 def compute_rsi(closes: list[float], period: int = 14) -> list[float]:
@@ -128,7 +128,7 @@ class RsiSwingStrategy:
                     }
                 )
 
-            ev = evaluate_rsi_swing(candles)
+            ev = evaluate_rsi_swing(completed_1h_candles(candles, now))
             if ev["sell"] and not scan_res.is_blocked:
                 signals.append(
                     StrategySignal(
@@ -145,7 +145,9 @@ class RsiSwingStrategy:
                         metadata={"rsi": ev["rsi"], "prev_rsi": ev["prev_rsi"]},
                     )
                 )
-            elif ev["buy"] or scan_res.is_blocked:
+            elif scan_res.is_blocked or (
+                ev["buy"] and mkt.volume_1h_usd >= 12_000.0 and mkt.volume_5m_usd >= 500.0
+            ):
                 oversold_depth = min(1.0, max(0.0, (38.0 - ev["prev_rsi"]) / 18.0))
                 turn_strength = min(1.0, max(0.0, (ev["rsi"] - ev["prev_rsi"]) / 8.0))
                 liq_score = min(1.0, mkt.liquidity_usd / 500_000.0)

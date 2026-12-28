@@ -6,7 +6,7 @@ from typing import Any
 from src.market.live_data import LiveMarketClient
 from src.models import StrategySignal
 from src.security.sanitizer import sanitize_many
-from src.strategies.ohlcv_cache import LOW_FEE_DEXES, SharedOhlcv1hClient
+from src.strategies.ohlcv_cache import LOW_FEE_DEXES, SharedOhlcv1hClient, completed_1h_candles
 from src.strategies.rsi_swing import compute_rsi
 
 
@@ -146,7 +146,7 @@ class PbReclaimStrategy:
                     }
                 )
 
-            ev = evaluate_pb_reclaim(candles)
+            ev = evaluate_pb_reclaim(completed_1h_candles(candles, now))
             if ev["sell"] and not scan_res.is_blocked:
                 signals.append(
                     StrategySignal(
@@ -163,7 +163,9 @@ class PbReclaimStrategy:
                         metadata=ev,
                     )
                 )
-            elif ev["buy"] or scan_res.is_blocked:
+            elif scan_res.is_blocked or (
+                ev["buy"] and mkt.volume_1h_usd >= 12_000.0 and mkt.volume_5m_usd >= 500.0
+            ):
                 # Favor centered 14-16% pullbacks with strong volume confirmation & deep LP
                 pb_abs = abs(ev["pullback_pct"])
                 pb_score = max(0.0, 1.0 - abs(pb_abs - 15.0) / 8.0)

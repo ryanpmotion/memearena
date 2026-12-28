@@ -7,7 +7,7 @@ from typing import Any
 from src.market.live_data import LiveMarketClient
 from src.models import StrategySignal
 from src.security.sanitizer import sanitize_many
-from src.strategies.ohlcv_cache import LOW_FEE_DEXES, SharedOhlcv1hClient
+from src.strategies.ohlcv_cache import LOW_FEE_DEXES, SharedOhlcv1hClient, completed_1h_candles
 
 
 def evaluate_bb_reclaim(
@@ -119,7 +119,7 @@ class BbReclaimStrategy:
                     }
                 )
 
-            ev = evaluate_bb_reclaim(candles)
+            ev = evaluate_bb_reclaim(completed_1h_candles(candles, now))
             if ev["sell"] and not scan_res.is_blocked:
                 signals.append(
                     StrategySignal(
@@ -136,7 +136,9 @@ class BbReclaimStrategy:
                         metadata={"band_width_pct": ev["band_width_pct"]},
                     )
                 )
-            elif ev["buy"] or scan_res.is_blocked:
+            elif scan_res.is_blocked or (
+                ev["buy"] and mkt.volume_1h_usd >= 12_000.0 and mkt.volume_5m_usd >= 500.0
+            ):
                 # Require meaningful band width (>4%) so the swing easily clears ~1% DEX RT fees
                 if not scan_res.is_blocked and ev["band_width_pct"] < 4.0:
                     continue

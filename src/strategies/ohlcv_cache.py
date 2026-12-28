@@ -27,6 +27,26 @@ GECKO_HEADERS = {
 DEFAULT_CACHE_PATH = DATA_DIR / "ohlcv_1h_cache.json"
 
 
+def completed_1h_candles(
+    candles: list[list[float]],
+    now: float | None = None,
+) -> list[list[float]]:
+    """Drop an in-progress current-hour GeckoTerminal candle so live signals match backtests.
+
+    GeckoTerminal returns Unix-second timestamps for the bar OPEN time, so any candle
+    with `0 <= (now - open_ts) < 3600` is still forming (its volume is severely understated,
+    which blinds volume-confirmed strategies like pb_reclaim for the first 45m of every hour).
+    """
+    if not candles:
+        return candles
+    now_ts = time.time() if now is None else now
+    last_ts = float(candles[-1][0])
+    # Only drop when timestamp looks like a real Unix epoch in seconds (> year 2020)
+    if last_ts > 1_577_836_800 and 0.0 <= (now_ts - last_ts) < 3600.0:
+        return candles[:-1]
+    return candles
+
+
 class SharedOhlcv1hClient:
     """Shared polite 1h OHLCV cache for liquid Solana pools (zero duplicate API calls)."""
 
@@ -48,6 +68,7 @@ class SharedOhlcv1hClient:
         self._pool_cache_ts: float = 0.0
         self._pool_cache: dict[str, str] = {}
         self._backoff_until: float = 0.0
+        self._consecutive_429: int = 0
         self._last_net_fetch_ts: float = 0.0
         self.health: dict[str, Any] = {
             "status": "idle",
@@ -208,8 +229,8 @@ class SharedOhlcv1hClient:
             return cached[1], False
         if not allow_network or now < self._backoff_until:
             return (cached[1] if cached else []), False
-        # Polite minimum gap between GeckoTerminal calls (~5 calls/min max to avoid 429s)
-        if (now - self._last_net_fetch_ts) < 12.0:
+        # Polite minimum gap between GeckoTerminal calls (~3.3 calls/min max to avoid 429s on shared IPs)
+        if (now - self._last_net_fetch_ts) < 18.0:
             return (cached[1] if cached else []), False
         self._last_net_fetch_ts = now
         try:
@@ -218,14 +239,17 @@ class SharedOhlcv1hClient:
                 params={"aggregate": 1, "limit": limit},
             )
             if r.status_code == 429:
+                self._consecutive_429 += 1
+                exp_cooldown = min(1200.0, 180.0 * (2 ** min(self._consecutive_429 - 1, 3)))
                 retry_after = r.headers.get("Retry-After")
                 try:
-                    cooldown = max(120.0, float(retry_after)) if retry_after else 180.0
+                    header_cd = float(retry_after) if retry_after else 0.0
                 except ValueError:
-                    cooldown = 180.0
+                    header_cd = 0.0
+                cooldown = max(exp_cooldown, header_cd)
                 self._backoff_until = now + cooldown
                 self.health["status"] = "degraded"
-                self.health["error"] = f"HTTP 429 (backing off {int(cooldown)}s)"
+                self.health["error"] = f"HTTP 429 (backing off {int(cooldown)}s, streak={self._consecutive_429})"
                 return (cached[1] if cached else []), True
             if r.status_code != 200:
                 self.health["status"] = "degraded"
@@ -237,6 +261,7 @@ class SharedOhlcv1hClient:
                 self._ohlcv_cache[pair_address] = (now, candles)
                 self._save_cache_to_disk()
             self._backoff_until = 0.0
+            self._consecutive_429 = 0
             self.health["status"] = "ok"
             self.health["last_ok"] = now
             self.health["error"] = ""

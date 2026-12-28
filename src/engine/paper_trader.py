@@ -48,6 +48,7 @@ class PaperTradingEngine:
         self.cycle_count = 0
         self.last_error = ""
         self._rug_reject_cache: dict[str, float] = {}
+        self._transient_reject_cache: dict[tuple[str, str], float] = {}
         self._sl_outlier_ticks: dict[int, int] = {}
         self.sol_regime: dict[str, Any] = {"regime": "UNKNOWN", "sol_1h_pct": 0.0, "sol_price_usd": 0.0, "size_mult": 1.0}
         self._lock = asyncio.Lock()
@@ -670,8 +671,12 @@ class PaperTradingEngine:
         # so we don't spam RugCheck API or duplicate blocked_events every 35s cycle.
         if self._rug_reject_cache.get(signal.mint, 0.0) > now:
             return
+        if self._transient_reject_cache.get((signal.strategy, signal.mint), 0.0) > now:
+            return
         if len(self._rug_reject_cache) > 200:
             self._rug_reject_cache = {m: exp for m, exp in self._rug_reject_cache.items() if exp > now}
+        if len(self._transient_reject_cache) > 400:
+            self._transient_reject_cache = {k: exp for k, exp in self._transient_reject_cache.items() if exp > now}
         with self._conn() as conn:
             p_check = self._get_portfolio_state(conn, signal.strategy)
             # Don't re-log ALREADY_OPEN spam every 35s cycle for tokens we already hold
@@ -726,6 +731,15 @@ class PaperTradingEngine:
                 )
                 if any(tag in reason_str for tag in hard_rug_tags):
                     self._rug_reject_cache[signal.mint] = now + 21600.0  # 6h negative cache
+                elif any(
+                    tag in reason_str
+                    for tag in (
+                        "BLOCKED_LOW_VOLUME_5M",
+                        "BLOCKED_LOW_VOLUME_1H",
+                        "BLOCKED_COOLDOWN",
+                    )
+                ):
+                    self._transient_reject_cache[(signal.strategy, signal.mint)] = now + 600.0  # 10m dedup cache
                 is_inj = not decision.checks.get("injection_shield_pass", True)
                 self._record_blocked(
                     conn,
