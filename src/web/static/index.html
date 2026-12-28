@@ -272,6 +272,7 @@ function renderStrategyCard(id, title, s, isLead) {
       <div class="stat"><label>Reward:Risk</label><span>${Number(s.reward_risk||0).toFixed(2)}</span></div>
       <div class="stat"><label>Daily PnL</label><span class="${s.daily_pnl_usd>=0?'pos':'neg'}">${fmtMoney(s.daily_pnl_usd)}</span></div>
       <div class="stat"><label>Fees Paid</label><span>${fmtMoney(s.total_fees_usd)}</span></div>
+      <div class="stat"><label>Maker Shadow Eq</label><span class="${(s.limit_shadow_equity_usd||s.equity_usd)>=s.starting_bankroll_usd?'pos':'neg'}">${fmtMoney(s.limit_shadow_equity_usd||s.equity_usd)}</span></div>
       <div class="stat"><label>Blocked / Inj</label><span>${s.blocked_count} / ${s.injection_blocks}</span></div>
     </div>
   `;

@@ -963,11 +963,27 @@ class PaperTradingEngine:
                     (strat,),
                 ).fetchone()["c"]
 
+                # Shadow Limit/Maker cost ledger (0.30% RT = 10 bps fee + 5 bps slip, $0 gas per leg)
+                # Lets us measure real live savings vs 0.90% RT AMM market swaps side by side.
+                all_legs = conn.execute(
+                    "SELECT gross_usd, fee_usd, slippage_bps FROM trades WHERE strategy=?",
+                    (strat,),
+                ).fetchall()
+                actual_cost_usd = sum(
+                    float(t["fee_usd"] or 0.0) + float(t["gross_usd"] or 0.0) * (float(t["slippage_bps"] or 0) / 10_000.0)
+                    for t in all_legs
+                )
+                limit_cost_usd = sum(float(t["gross_usd"] or 0.0) * 0.0015 for t in all_legs)
+                fee_saved_usd = max(0.0, actual_cost_usd - limit_cost_usd) if strat in CHAMPION_CEX_STRATEGIES else 0.0
+                limit_shadow_equity = round(float(p["equity_usd"]) + fee_saved_usd, 2)
+
                 strategies_out[strat] = {
                     "strategy": strat,
                     "paused": self.strategy_paused.get(strat, False),
                     "starting_bankroll_usd": round(float(p["starting_bankroll_usd"]), 2),
                     "equity_usd": round(float(p["equity_usd"]), 2),
+                    "limit_shadow_equity_usd": limit_shadow_equity,
+                    "limit_fee_saved_usd": round(fee_saved_usd, 2),
                     "cash_usd": round(float(p["cash_usd"]), 2),
                     "open_value_usd": round(float(p["open_value_usd"]), 2),
                     "exposure_pct": round((p["open_value_usd"] / max(p["equity_usd"], 0.01)) * 100.0, 1),

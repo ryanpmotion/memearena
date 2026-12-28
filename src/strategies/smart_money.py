@@ -238,25 +238,32 @@ class SmartMoneyStrategy:
         wallets = [w for w in self.load_wallets() if w.get("enabled", True)]
         wallet_events: list[dict[str, Any]] = []
 
-        # Poll enabled wallets every 3m (saves ~80% Helius credits; skip auto-muted flip-bots)
+        # Poll enabled wallets every 3m (saves ~80% Helius credits; skip auto-muted flip-bots).
+        # If Helius hits sustained 429s (streak >= 2), auto-fallback to free public Solana RPC
+        # so wallet tracking never goes blind during quota exhaustion.
         should_poll_wallets = (
             self._last_wallet_poll_ts == 0.0
             or (now - self._last_wallet_poll_ts) >= self.wallet_poll_interval_seconds
         )
-        if should_poll_wallets and now >= self._helius_backoff_until:
+        if should_poll_wallets:
             self._last_wallet_poll_ts = now
+            use_helius = bool(self.helius_api_key) and (now >= self._helius_backoff_until)
+            use_rpc_fallback = bool(self.helius_api_key) and (not use_helius) and (self._helius_consecutive_429 >= 2)
             for w in wallets[:4]:
                 addr = str(w["address"]).strip()
                 if addr in self._muted_wallets:
                     continue
                 label = str(w.get("label") or addr[:6])
-                if self.helius_api_key:
+                if use_helius:
                     evts = await self._poll_wallet_helius(addr, label)
-                else:
+                    if time.time() < self._helius_backoff_until:
+                        use_helius = False
+                        use_rpc_fallback = self._helius_consecutive_429 >= 2
+                elif (not self.helius_api_key) or use_rpc_fallback:
                     evts = await self._poll_wallet_public_rpc(addr, label)
-                wallet_events.extend(evts)
-                if now < self._helius_backoff_until:
+                else:
                     break
+                wallet_events.extend(evts)
 
         if wallet_events:
             self.recent_wallet_events = (wallet_events + self.recent_wallet_events)[:40]

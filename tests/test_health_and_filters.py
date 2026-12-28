@@ -923,3 +923,42 @@ def test_arena_v8_strategies_evaluate_cleanly() -> None:
         await feed.close()
 
     asyncio.run(_run())
+
+
+def test_limit_shadow_maker_equity_tracks_fee_savings(tmp_path: Path) -> None:
+    from src.config import AppConfig
+    from src.engine.paper_trader import PaperTradingEngine
+    from src.models import StrategySignal
+
+    cfg = AppConfig(db_path=tmp_path / "test.db", wallets_path=tmp_path / "wallets.json")
+    eng = PaperTradingEngine(cfg)
+    mkt = TokenMarketData(
+        mint="CEX:SOL",
+        symbol="SOL",
+        name="SOL (Spot/Perp)",
+        dex_id="jupiter",
+        price_usd=100.0,
+        liquidity_usd=5_000_000.0,
+        volume_5m_usd=100_000.0,
+        volume_1h_usd=1_000_000.0,
+        pair_age_minutes=500_000.0,
+    )
+    sig = StrategySignal(
+        strategy="donch_kc_4h",
+        mint="CEX:SOL",
+        symbol="SOL",
+        name="SOL (Spot/Perp)",
+        side="BUY",
+        confidence=0.8,
+        source="cex_4h_donch_kc_4h",
+        reason="test",
+        market=mkt,
+        timestamp=time.time(),
+    )
+    with eng._conn() as conn:
+        eng._execute_buy(conn, sig, 8.0)
+    snap = eng.get_snapshot()
+    s = snap["strategies"]["donch_kc_4h"]
+    assert s["limit_fee_saved_usd"] > 0.0
+    assert s["limit_shadow_equity_usd"] > s["equity_usd"]
+    asyncio.run(eng.close())
