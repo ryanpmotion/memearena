@@ -35,8 +35,8 @@ def compute_rsi(closes: list[float], period: int = 14) -> list[float]:
 
 def evaluate_rsi_swing(
     candles: list[list[float]],
-    entry_rsi: float = 35.0,
-    min_turn: float = 1.5,
+    entry_rsi: float = 40.0,
+    min_turn: float = 1.0,
     exit_rsi: float = 55.0,
 ) -> dict[str, Any]:
     """Evaluate 1h RSI(14) oversold inflection entry & full-swing exit."""

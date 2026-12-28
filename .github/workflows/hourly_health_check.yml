@@ -43,9 +43,10 @@ jobs:
           echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
           echo "new_findings=$NEW_CNT" >> "$GITHUB_OUTPUT"
           if [ -f data/health_report_latest.md ]; then
+            cat data/health_report_latest.md
             cat data/health_report_latest.md >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "No report file generated (exit code $RC)." >> "$GITHUB_STEP_SUMMARY"
+            echo "No report file generated (exit code $RC)." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Send optional Discord alert (if DISCORD_WEBHOOK_URL secret is set)

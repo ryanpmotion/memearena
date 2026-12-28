@@ -207,7 +207,7 @@ def analyze(
         last_ok = float(finfo.get("last_ok") or 0.0)
         if status not in ("ok", "idle"):
             add("WARN", "feeds", f"Feed degraded: {fname} ({status})", err or "Non-ok feed status.")
-        if err:
+        elif err:
             add("WARN", "feeds", f"Feed error: {fname}", err)
         if fname in periodic_feeds and status == "ok" and last_ok > 0 and (now - last_ok) > 600:
             add("WARN", "feeds", f"Feed stale: {fname}", f"last_ok was {_age_str(now - last_ok)} ago.")
@@ -255,11 +255,15 @@ def analyze(
         if paused:
             add("WARN", sname, f"{sname} is PAUSED", "Strategy will not open new positions.")
 
-        # Not moving / not trading detection
-        if closed == 0 and open_cnt == 0 and cycle_count >= 25:
-            sev = "WARN" if blocked_cnt > 0 or regime_name == "RISK_OFF" else "CRITICAL"
+        # Not moving / not trading detection (1h swing strategies need a longer warmup than fast trackers)
+        is_1h_swing = sname in ("rsi_swing", "bb_reclaim", "pb_reclaim")
+        min_cycles = 200 if is_1h_swing else 25
+        if closed == 0 and open_cnt == 0 and cycle_count >= min_cycles:
+            sev = "WARN" if (blocked_cnt > 0 or regime_name == "RISK_OFF" or is_1h_swing) else "CRITICAL"
             reason_hint = ""
-            if sname in ("mean_reversion", "rsi_swing", "bb_reclaim", "pb_reclaim") and blocked_cnt <= 5:
+            if is_1h_swing and blocked_cnt <= 5:
+                reason_hint = " Very few candidates reached guardrails — check 1h scan filters (LP>=$100k, low-fee DEXes, 1h OHLCV)."
+            elif sname == "mean_reversion" and blocked_cnt <= 5:
                 reason_hint = " Very few candidates even reached guardrails — check scan filters (1h flush -4.5%..-40%, 5m -0.5%..+30%, B/S>=1.05, LP>=$50k)."
             elif blocked_cnt > 0:
                 reason_hint = f" {blocked_cnt} signals blocked by guardrails."
