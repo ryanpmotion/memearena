@@ -364,15 +364,21 @@ class SmartMoneyStrategy:
             bs_5m = mkt.buys_5m / max(mkt.sells_5m, 1)
             bs_1h = mkt.buys_1h / max(mkt.sells_1h, 1)
             vol_accel = mkt.volume_5m_usd / max(mkt.volume_1h_usd / 12.0, 1.0)
-            # Pre-filter thin pools and high-fee bonding-curve spam before emitting flow signals
+            # Pre-filter thin pools, high-fee bonding curves, blow-off spikes, and wash-trade churn
             # (still scanned by guardrails if direct smart-wallet BUYs hit them)
-            if mkt.liquidity_usd < 50_000.0:
+            if mkt.liquidity_usd < 100_000.0:
                 continue
             dex_lower = (mkt.dex_id or "").lower()
             if "pump" in dex_lower or "moonshot" in dex_lower:
                 continue
-            # Only trigger when actual buying dominates AND volume is accelerating
-            if bs_5m >= 1.15 and bs_1h >= 1.05 and mkt.volume_5m_usd >= 2500 and vol_accel >= 0.9:
+            txns_5m = mkt.buys_5m + mkt.sells_5m
+            avg_usd_per_txn = mkt.volume_5m_usd / max(txns_5m, 1)
+            if avg_usd_per_txn > 2_500.0:  # wash-trade / single-whale churn proxy
+                continue
+            if abs(mkt.price_change_5m_pct) > 12.0:  # avoid chasing parabolic 5m spikes
+                continue
+            # Only trigger on steady organic accumulation (cap vol_accel <= 4.0 to dodge 7x+ blow-off tops like ASC)
+            if bs_5m >= 1.15 and bs_1h >= 1.05 and mkt.volume_5m_usd >= 2500 and (0.9 <= vol_accel <= 4.0):
                 conf = (
                     0.30 * min(1.0, bs_5m / 2.2)
                     + 0.25 * min(1.0, bs_1h / 1.8)
