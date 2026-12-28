@@ -1,0 +1,83 @@
+name: MemeArena Hourly Health Check
+
+on:
+  schedule:
+    # Runs every hour on GitHub's cloud (works 24/7 with laptop closed)
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memearena-hourly-health-check
+  cancel-in-progress: false
+
+jobs:
+  health-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore previous health check history
+        uses: actions/cache@v4
+        with:
+          path: data/health_history.jsonl
+          key: health-history-${{ github.run_id }}
+          restore-keys: |
+            health-history-
+
+      - name: Run MemeArena health check (stdlib only)
+        id: check
+        env:
+          TARGET_URL: https://memearena-7acn.onrender.com
+        run: |
+          set +e
+          python3 -m src.tools.health_check --url "$TARGET_URL"
+          RC=$?
+          set -e
+          echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
+          if [ -f data/health_report_latest.md ]; then
+            cat data/health_report_latest.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No report file generated (exit code $RC)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Send optional Discord alert (if DISCORD_WEBHOOK_URL secret is set)
+        if: env.DISCORD_WEBHOOK_URL != ''
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          CHECK_RC: ${{ steps.check.outputs.exit_code }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, urllib.request
+          from pathlib import Path
+
+          rc = int(os.environ.get("CHECK_RC", "0"))
+          hour_utc = datetime.datetime.now(datetime.timezone.utc).hour
+          # Alert on WARN/CRITICAL immediately, plus a daily 13:00 UTC (~8 AM ET) OK heartbeat
+          if rc == 0 and hour_utc != 13:
+              raise SystemExit(0)
+
+          report_path = Path("data/health_report_latest.md")
+          body = report_path.read_text(encoding="utf-8") if report_path.exists() else f"Health check exited with code {rc}."
+          if len(body) > 1900:
+              body = body[:1890] + "\n..."
+
+          req = urllib.request.Request(
+              os.environ["DISCORD_WEBHOOK_URL"],
+              data=json.dumps({"content": body}).encode("utf-8"),
+              headers={"Content-Type": "application/json", "User-Agent": "MemeArenaHealthCheck/1.0"},
+              method="POST",
+          )
+          urllib.request.urlopen(req, timeout=15).read()
+          PY
+
+      - name: Fail job only on CRITICAL (triggers GitHub email alert)
+        if: steps.check.outputs.exit_code == '2'
+        run: |
+          echo "::error::MemeArena health check returned CRITICAL (exit 2). Check the Job Summary above."
+          exit 1
