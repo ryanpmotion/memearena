@@ -37,7 +37,7 @@ def evaluate_rsi_swing(
     candles: list[list[float]],
     entry_rsi: float = 40.0,
     min_turn: float = 1.0,
-    exit_rsi: float = 55.0,
+    exit_rsi: float = 60.0,
 ) -> dict[str, Any]:
     """Evaluate 1h RSI(14) oversold inflection entry & full-swing exit."""
     if len(candles) < 18:
@@ -139,7 +139,7 @@ class RsiSwingStrategy:
                         side="SELL",
                         confidence=0.80,
                         source="ohlcv_1h_rsi_swing",
-                        reason=f"RSI swing exit | RSI={ev['rsi']:.1f} >= 55",
+                        reason=f"RSI swing exit | RSI={ev['rsi']:.1f} >= 60",
                         market=mkt,
                         timestamp=now,
                         metadata={"rsi": ev["rsi"], "prev_rsi": ev["prev_rsi"]},

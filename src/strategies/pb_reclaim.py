@@ -12,10 +12,10 @@ from src.strategies.rsi_swing import compute_rsi
 
 def evaluate_pb_reclaim(
     candles: list[list[float]],
-    min_pullback: float = 0.10,
-    max_pullback: float = 0.20,
-    min_vol_ratio: float = 0.90,
-    exit_rsi: float = 55.0,
+    min_pullback: float = 0.08,
+    max_pullback: float = 0.22,
+    min_vol_ratio: float = 0.75,
+    exit_rsi: float = 60.0,
 ) -> dict[str, Any]:
     """Evaluate 1h 10-20% pullback + green volume-confirmed reclaim (Lab v4 winner).
 
@@ -157,7 +157,7 @@ class PbReclaimStrategy:
                         side="SELL",
                         confidence=0.80,
                         source="ohlcv_1h_pb_reclaim",
-                        reason=f"PB reclaim exit | RSI={ev['rsi']:.1f} >= 55",
+                        reason=f"PB reclaim exit | RSI={ev['rsi']:.1f} >= 60",
                         market=mkt,
                         timestamp=now,
                         metadata=ev,
