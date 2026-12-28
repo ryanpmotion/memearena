@@ -50,6 +50,10 @@ class SmartMoneyStrategy:
         self._wm_history: dict[tuple[str, str], list[tuple[str, float]]] = {}
         self._wallet_flipped_mints: dict[str, set[str]] = {}
         self._muted_wallets: set[str] = set()
+        self._last_wallet_poll_ts: float = 0.0
+        self._helius_backoff_until: float = 0.0
+        self._helius_consecutive_429: int = 0
+        self.wallet_poll_interval_seconds: float = 180.0  # 3m throttle saves ~80% Helius credits
         self.recent_wallet_events: list[dict[str, Any]] = []
         self.health: dict[str, dict[str, Any]] = {
             "solana_rpc": {"status": "idle", "last_ok": 0.0, "error": "", "mode": "public_rpc"},
@@ -81,16 +85,30 @@ class SmartMoneyStrategy:
 
     async def _poll_wallet_helius(self, address: str, label: str) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
+        now = time.time()
+        if now < self._helius_backoff_until:
+            return events
         try:
             url = f"https://api.helius.xyz/v0/addresses/{address}/transactions"
             r = await self._client.get(
                 url,
-                params={"api-key": self.helius_api_key, "limit": 12},
+                params={"api-key": self.helius_api_key, "limit": 8},
             )
+            if r.status_code == 429:
+                self._helius_consecutive_429 += 1
+                cooldown = min(3600.0, 300.0 * (2 ** min(self._helius_consecutive_429 - 1, 3)))
+                self._helius_backoff_until = now + cooldown
+                self.health["helius"]["status"] = "degraded"
+                self.health["helius"]["error"] = (
+                    f"HTTP 429 rate-limited (backing off {int(cooldown)}s, streak={self._helius_consecutive_429})"
+                )
+                return events
             r.raise_for_status()
             txs = r.json() or []
+            self._helius_backoff_until = 0.0
+            self._helius_consecutive_429 = 0
             self.health["helius"]["status"] = "ok"
-            self.health["helius"]["last_ok"] = time.time()
+            self.health["helius"]["last_ok"] = now
             self.health["helius"]["error"] = ""
             for tx in txs:
                 sig = str(tx.get("signature") or "")
@@ -220,17 +238,25 @@ class SmartMoneyStrategy:
         wallets = [w for w in self.load_wallets() if w.get("enabled", True)]
         wallet_events: list[dict[str, Any]] = []
 
-        # Poll enabled wallets (skip wallets auto-muted for repeated <10m flip-bot churn)
-        for w in wallets[:4]:
-            addr = str(w["address"]).strip()
-            if addr in self._muted_wallets:
-                continue
-            label = str(w.get("label") or addr[:6])
-            if self.helius_api_key:
-                evts = await self._poll_wallet_helius(addr, label)
-            else:
-                evts = await self._poll_wallet_public_rpc(addr, label)
-            wallet_events.extend(evts)
+        # Poll enabled wallets every 3m (saves ~80% Helius credits; skip auto-muted flip-bots)
+        should_poll_wallets = (
+            self._last_wallet_poll_ts == 0.0
+            or (now - self._last_wallet_poll_ts) >= self.wallet_poll_interval_seconds
+        )
+        if should_poll_wallets and now >= self._helius_backoff_until:
+            self._last_wallet_poll_ts = now
+            for w in wallets[:4]:
+                addr = str(w["address"]).strip()
+                if addr in self._muted_wallets:
+                    continue
+                label = str(w.get("label") or addr[:6])
+                if self.helius_api_key:
+                    evts = await self._poll_wallet_helius(addr, label)
+                else:
+                    evts = await self._poll_wallet_public_rpc(addr, label)
+                wallet_events.extend(evts)
+                if now < self._helius_backoff_until:
+                    break
 
         if wallet_events:
             self.recent_wallet_events = (wallet_events + self.recent_wallet_events)[:40]

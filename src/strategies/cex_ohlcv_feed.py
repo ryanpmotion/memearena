@@ -1,0 +1,171 @@
+"""Zero-429 Multi-Regime 1h/4h OHLCV Feed (Binance Vision + OKX Public API).
+
+Replaces GeckoTerminal's throttled shared-IP 1h endpoint with the exact same
+keyless, high-reliability data sources used in Lab v7 & v8 (130,774 bars,
+0 HTTP 429 errors):
+  - Binance Vision (`data-api.binance.vision/api/v3/klines`)
+  - OKX Public (`www.okx.com/api/v5/market/candles`)
+
+Provides completed 1h and 4h candles + SOL macro regime (`BULL` / `CHOP` / `BEAR`).
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any
+
+import httpx
+
+from src.research.dataset_builder import BINANCE_SYMBOLS, OKX_INSTRUMENTS
+from src.research.lab_v7_tournament import Bar, build_sol_regime_map
+
+HEADERS = {"User-Agent": "MemeArenaEngine/8.0", "Accept": "application/json"}
+
+
+class SharedCexOhlcvFeed:
+    """Shared cached 1h & 4h OHLCV client for the 27 Arena v8 liquid assets."""
+
+    def __init__(self, cache_ttl_1h: float = 600.0, cache_ttl_4h: float = 1800.0) -> None:
+        self.cache_ttl_1h = cache_ttl_1h
+        self.cache_ttl_4h = cache_ttl_4h
+        self._client = httpx.AsyncClient(timeout=12.0, headers=HEADERS, follow_redirects=True)
+        self._cache_1h: dict[str, tuple[float, list[Bar]]] = {}
+        self._cache_4h: dict[str, tuple[float, list[Bar]]] = {}
+        self._last_refresh_1h = 0.0
+        self._last_refresh_4h = 0.0
+        self._refresh_lock = asyncio.Lock()
+        self.sol_regime: str = "CHOP"
+        self.health: dict[str, Any] = {
+            "status": "idle",
+            "last_ok": 0.0,
+            "error": "",
+            "items": 0,
+            "regime": "CHOP",
+        }
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+    @staticmethod
+    def _drop_forming(bars: list[Bar], interval_sec: int, now_s: float) -> list[Bar]:
+        if bars and (now_s - bars[-1].ts) < interval_sec:
+            return bars[:-1]
+        return bars
+
+    async def _fetch_binance(self, pair: str, interval: str, limit: int) -> list[Bar]:
+        r = await self._client.get(
+            "https://data-api.binance.vision/api/v3/klines",
+            params={"symbol": pair, "interval": interval, "limit": limit},
+        )
+        r.raise_for_status()
+        rows = r.json()
+        if not isinstance(rows, list):
+            return []
+        bars = [
+            Bar(int(k[0] // 1000), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[7]))
+            for k in rows
+        ]
+        step = 3600 if interval == "1h" else 14400
+        return self._drop_forming(bars, step, time.time())
+
+    async def _fetch_okx(self, inst: str, bar_str: str, limit: int) -> list[Bar]:
+        r = await self._client.get(
+            "https://www.okx.com/api/v5/market/candles",
+            params={"instId": inst, "bar": bar_str, "limit": min(limit, 300)},
+        )
+        r.raise_for_status()
+        data = r.json().get("data") or []
+        bars = []
+        for k in reversed(data):  # OKX returns newest -> oldest
+            ts = int(int(k[0]) // 1000)
+            vol_usd = float(k[7]) if len(k) > 7 and k[7] else float(k[5]) * float(k[4])
+            bars.append(Bar(ts, float(k[1]), float(k[2]), float(k[3]), float(k[4]), vol_usd))
+        step = 3600 if bar_str == "1H" else 14400
+        return self._drop_forming(bars, step, time.time())
+
+    async def ensure_fresh(self) -> None:
+        """Refresh 1h (every 10m) and 4h (every 30m) caches concurrently without rate limits."""
+        now = time.time()
+        need_1h = (now - self._last_refresh_1h) >= self.cache_ttl_1h or not self._cache_1h
+        need_4h = (now - self._last_refresh_4h) >= self.cache_ttl_4h or not self._cache_4h
+        if not need_1h and not need_4h:
+            return
+        async with self._refresh_lock:
+            now = time.time()
+            need_1h = (now - self._last_refresh_1h) >= self.cache_ttl_1h or not self._cache_1h
+            need_4h = (now - self._last_refresh_4h) >= self.cache_ttl_4h or not self._cache_4h
+            errors: list[str] = []
+
+            async def _load_one(sym: str, src: str, code: str, tf: str) -> None:
+                try:
+                    if src == "binance":
+                        bs = await self._fetch_binance(code, tf, 260 if tf == "1h" else 260)
+                    else:
+                        bs = await self._fetch_okx(code, "1H" if tf == "1h" else "4H", 260)
+                    if bs:
+                        if tf == "1h":
+                            self._cache_1h[sym] = (now, bs)
+                        else:
+                            self._cache_4h[sym] = (now, bs)
+                except Exception as exc:
+                    errors.append(f"{sym}/{tf}:{str(exc)[:40]}")
+
+            tasks = []
+            if need_1h:
+                for sym, pair in BINANCE_SYMBOLS:
+                    tasks.append(_load_one(sym, "binance", pair, "1h"))
+                for sym, inst in OKX_INSTRUMENTS:
+                    tasks.append(_load_one(sym, "okx", inst, "1h"))
+            if need_4h:
+                for sym, pair in BINANCE_SYMBOLS:
+                    tasks.append(_load_one(sym, "binance", pair, "4h"))
+                for sym, inst in OKX_INSTRUMENTS:
+                    tasks.append(_load_one(sym, "okx", inst, "4h"))
+
+            # Polite bounded concurrency
+            for i in range(0, len(tasks), 8):
+                await asyncio.gather(*tasks[i : i + 8])
+
+            if need_1h and self._cache_1h:
+                self._last_refresh_1h = now
+            if need_4h and self._cache_4h:
+                self._last_refresh_4h = now
+
+            if "SOL" in self._cache_1h:
+                sol_bars = self._cache_1h["SOL"][1]
+                reg_map = build_sol_regime_map(sol_bars)
+                if sol_bars:
+                    self.sol_regime = reg_map.get(sol_bars[-1].ts, "CHOP")
+
+            n_items = len(self._cache_4h) or len(self._cache_1h)
+            if n_items > 0:
+                self.health = {
+                    "status": "ok" if len(errors) <= 3 else "degraded",
+                    "last_ok": now,
+                    "error": "; ".join(errors[:2]),
+                    "items": n_items,
+                    "regime": self.sol_regime,
+                }
+            elif errors:
+                self.health = {
+                    "status": "degraded",
+                    "last_ok": self.health.get("last_ok", 0.0),
+                    "error": "; ".join(errors[:2]),
+                    "items": 0,
+                    "regime": self.sol_regime,
+                }
+
+    def get_1h(self, symbol: str) -> list[Bar]:
+        item = self._cache_1h.get(symbol)
+        return item[1] if item else []
+
+    def get_4h(self, symbol: str) -> list[Bar]:
+        item = self._cache_4h.get(symbol)
+        return item[1] if item else []
+
+    def all_symbols(self) -> list[str]:
+        return sorted(set(self._cache_1h.keys()) | set(self._cache_4h.keys()))
+
+    def latest_price(self, symbol: str) -> float:
+        bs = self.get_1h(symbol) or self.get_4h(symbol)
+        return bs[-1].c if bs else 0.0

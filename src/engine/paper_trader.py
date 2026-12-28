@@ -10,16 +10,19 @@ from typing import Any
 
 from src.config import AppConfig, CONFIG
 from src.market.live_data import LiveMarketClient
-from src.models import StrategySignal
+from src.models import RugCheckReport, StrategySignal
 from src.risk.guardrails import RiskGuardrails, dex_swap_fee_bps
-from src.strategies.bb_reclaim import BbReclaimStrategy
-from src.strategies.ohlcv_cache import SharedOhlcv1hClient
-from src.strategies.pb_reclaim import PbReclaimStrategy
-from src.strategies.rsi_swing import RsiSwingStrategy
+from src.strategies.arena_v8_strategies import (
+    DonchKc4hStrategy,
+    NfiBull1hStrategy,
+    RsiSwing4hStrategy,
+)
+from src.strategies.cex_ohlcv_feed import SharedCexOhlcvFeed
 from src.strategies.smart_money import SmartMoneyStrategy
 
-STRATEGIES = ("rsi_swing", "bb_reclaim", "pb_reclaim", "smart_money")
-SWING_STRATEGIES = ("rsi_swing", "bb_reclaim", "pb_reclaim")
+STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "smart_money")
+SWING_STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h")
+CHAMPION_CEX_STRATEGIES = frozenset(SWING_STRATEGIES)
 
 
 class PaperTradingEngine:
@@ -30,10 +33,10 @@ class PaperTradingEngine:
         self.db_path: Path = config.db_path
         self.guardrails = RiskGuardrails(config.risk)
         self.market = LiveMarketClient()
-        self.ohlcv_1h = SharedOhlcv1hClient(cache_ttl=2700.0, pool_ttl=1800.0)
-        self.rival_strategy = RsiSwingStrategy(self.market, self.ohlcv_1h)
-        self.breakout_strategy = BbReclaimStrategy(self.market, self.ohlcv_1h)
-        self.pullback_strategy = PbReclaimStrategy(self.market, self.ohlcv_1h)
+        self.cex_feed = SharedCexOhlcvFeed(cache_ttl_1h=600.0, cache_ttl_4h=1800.0)
+        self.rival_strategy = DonchKc4hStrategy(self.cex_feed)
+        self.breakout_strategy = RsiSwing4hStrategy(self.cex_feed)
+        self.pullback_strategy = NfiBull1hStrategy(self.cex_feed)
         self.smart_strategy = SmartMoneyStrategy(
             self.market,
             wallets_path=config.wallets_path,
@@ -519,28 +522,40 @@ class PaperTradingEngine:
         if not positions:
             return 0
 
-        mints = list({p["mint"] for p in positions})
+        mints = list({p["mint"] for p in positions if not str(p["mint"]).startswith("CEX:")})
         preferred_pairs: dict[str, str] = {}
         for p in positions:
+            if str(p["mint"]).startswith("CEX:"):
+                continue
             url = str(p.get("url") or "").rstrip("/")
             if "/solana/" in url:
                 pair_id = url.rsplit("/", 1)[-1]
                 if pair_id and pair_id != p["mint"]:
                     preferred_pairs[p["mint"]] = pair_id
-        market_map = (
-            await self.market.fetch_tokens_market_data(mints, preferred_pairs=preferred_pairs)
-            if preferred_pairs
-            else await self.market.fetch_tokens_market_data(mints)
-        )
+        if mints:
+            market_map = (
+                await self.market.fetch_tokens_market_data(mints, preferred_pairs=preferred_pairs)
+                if preferred_pairs
+                else await self.market.fetch_tokens_market_data(mints)
+            )
+        else:
+            market_map = {}
         now = time.time()
         rc = self.cfg.risk
         actions = 0
 
         with self._conn() as conn:
             for pos in positions:
-                mkt = market_map.get(pos["mint"])
-                price = mkt.price_usd if mkt and mkt.price_usd > 0 else float(pos["current_price"])
-                liq = mkt.liquidity_usd if mkt and mkt.liquidity_usd > 0 else float(pos.get("peak_liquidity_usd") or 15_000.0)
+                is_cex = str(pos["mint"]).startswith("CEX:")
+                if is_cex:
+                    mkt = None
+                    cex_px = self.cex_feed.latest_price(str(pos["symbol"]))
+                    price = cex_px if cex_px > 0 else float(pos["current_price"])
+                    liq = 5_000_000.0
+                else:
+                    mkt = market_map.get(pos["mint"])
+                    price = mkt.price_usd if mkt and mkt.price_usd > 0 else float(pos["current_price"])
+                    liq = mkt.liquidity_usd if mkt and mkt.liquidity_usd > 0 else float(pos.get("peak_liquidity_usd") or 15_000.0)
                 peak = max(float(pos["peak_price"]), price)
                 peak_liq = max(float(pos.get("peak_liquidity_usd") or 0.0), liq)
                 entry_vol5 = float(pos.get("entry_volume_5m_usd") or 0.0)
@@ -595,21 +610,26 @@ class PaperTradingEngine:
                     actions += 1
                     continue
 
-                # 3. Full exit checks (Swing strategies use backtest-validated SL -12% + signal exit + 36h cap)
+                # 3. Full exit checks (Arena v8 validated 4h/1h exits)
                 is_swing = pos["strategy"] in SWING_STRATEGIES
                 exit_reason = ""
                 if is_swing:
-                    if pnl_pct <= -0.12:
+                    sl_thresh = -0.10 if pos["strategy"] == "nfi_bull_1h" else -0.12
+                    max_h_min = 2880 if pos["strategy"] == "nfi_bull_1h" else (5760 if pos["strategy"] == "rsi_swing_4h" else 14400)
+                    if pnl_pct <= sl_thresh:
                         exit_reason = f"STOP_LOSS ({pnl_pct*100:.1f}%)"
+                    elif pos["strategy"] == "donch_kc_4h" and peak_pnl_pct >= 0.12 and drawdown_from_peak >= 0.08:
+                        exit_reason = f"CHANDELIER_TRAIL (peak +{peak_pnl_pct*100:.1f}%, {pnl_pct*100:+.1f}%)"
+                    elif pos["strategy"] == "nfi_bull_1h" and peak_pnl_pct >= 0.04 and drawdown_from_peak >= 0.03:
+                        exit_reason = f"NFI_TRAIL (peak +{peak_pnl_pct*100:.1f}%, {pnl_pct*100:+.1f}%)"
                     elif pos["mint"] in signal_exit_mints.get(pos["strategy"], set()):
-                        if pos["strategy"] == "rsi_swing":
-                            tag = "RSI_SWING_EXIT"
-                        elif pos["strategy"] == "pb_reclaim":
-                            tag = "PB_RECLAIM_EXIT"
-                        else:
-                            tag = "BB_UPPER_EXIT"
-                        exit_reason = f"{tag} ({pnl_pct*100:+.1f}%)"
-                    elif age_min >= rc.swing_max_hold_minutes:  # configurable 1h swing max hold (default 24h)
+                        tag_map = {
+                            "donch_kc_4h": "DONCH_EXIT",
+                            "rsi_swing_4h": "RSI_4H_EXIT",
+                            "nfi_bull_1h": "NFI_EXIT",
+                        }
+                        exit_reason = f"{tag_map.get(pos['strategy'], 'SWING_EXIT')} ({pnl_pct*100:+.1f}%)"
+                    elif age_min >= max_h_min:
                         exit_reason = f"TIME_STOP ({age_min/60.0:.1f}h held, {pnl_pct*100:+.1f}%)"
                 elif pnl_pct <= -rc.stop_loss_pct:
                     exit_reason = f"STOP_LOSS ({pnl_pct*100:.1f}%)"
@@ -689,7 +709,21 @@ class PaperTradingEngine:
             ).fetchone()
             if holders and int(holders["cnt"]) >= self.cfg.risk.max_strategies_per_mint:
                 return
-        rug_report = await self.market.fetch_rugcheck(signal.mint)
+        if str(signal.mint).startswith("CEX:") and signal.strategy in CHAMPION_CEX_STRATEGIES:
+            rug_report = RugCheckReport(
+                mint=signal.mint,
+                available=True,
+                score=0,
+                risk_level="CEX_LISTED",
+                mint_authority_active=False,
+                freeze_authority_active=False,
+                top10_holders_pct=0.0,
+                single_holder_pct=0.0,
+                lp_locked_pct=100.0,
+                risks=[],
+            )
+        else:
+            rug_report = await self.market.fetch_rugcheck(signal.mint)
         with self._conn() as conn:
             p = self._get_portfolio_state(conn, signal.strategy)
             if any(pos["mint"] == signal.mint for pos in p["positions"]):
@@ -775,9 +809,9 @@ class PaperTradingEngine:
 
                 smart_sell_mints = {s.mint for s in smart_signals if s.side == "SELL"}
                 signal_exit_mints = {
-                    "rsi_swing": {s.mint for s in rival_signals if s.side == "SELL"},
-                    "bb_reclaim": {s.mint for s in breakout_signals if s.side == "SELL"},
-                    "pb_reclaim": {s.mint for s in pullback_signals if s.side == "SELL"},
+                    "donch_kc_4h": {s.mint for s in rival_signals if s.side == "SELL"},
+                    "rsi_swing_4h": {s.mint for s in breakout_signals if s.side == "SELL"},
+                    "nfi_bull_1h": {s.mint for s in pullback_signals if s.side == "SELL"},
                 }
                 await self._mark_to_market_and_exits(smart_sell_mints, signal_exit_mints)
 
@@ -817,10 +851,11 @@ class PaperTradingEngine:
                 return {
                     "status": "ok",
                     "cycle": self.cycle_count,
-                    "rsi_swing_signals": len([s for s in rival_signals if s.side == "BUY"]),
-                    "bb_reclaim_signals": len([s for s in breakout_signals if s.side == "BUY"]),
-                    "pb_reclaim_signals": len([s for s in pullback_signals if s.side == "BUY"]),
+                    "donch_kc_4h_signals": len([s for s in rival_signals if s.side == "BUY"]),
+                    "rsi_swing_4h_signals": len([s for s in breakout_signals if s.side == "BUY"]),
+                    "nfi_bull_1h_signals": len([s for s in pullback_signals if s.side == "BUY"]),
                     "smart_signals": len(smart_signals),
+                    "macro_regime_v8": self.cex_feed.sol_regime,
                     "duration_ms": self.last_cycle_duration_ms,
                 }
             except Exception as exc:
@@ -979,6 +1014,7 @@ class PaperTradingEngine:
                 "poll_interval_seconds": self.cfg.poll_interval_seconds,
                 "fast_exit_interval_seconds": self.cfg.fast_exit_interval_seconds,
                 "sol_regime": self.sol_regime,
+                "macro_regime_v8": self.cex_feed.sol_regime,
                 "last_error": self.last_error,
             },
             "guardrails": {
@@ -1002,7 +1038,7 @@ class PaperTradingEngine:
             },
             "feeds": {
                 **self.market.health,
-                "geckoterminal_1h": self.ohlcv_1h.health,
+                "cex_ohlcv_feed": self.cex_feed.health,
                 **self.rival_strategy.health,
                 **self.breakout_strategy.health,
                 **self.pullback_strategy.health,
@@ -1021,6 +1057,6 @@ class PaperTradingEngine:
         await self.rival_strategy.close()
         await self.breakout_strategy.close()
         await self.pullback_strategy.close()
-        await self.ohlcv_1h.close()
+        await self.cex_feed.close()
         await self.smart_strategy.close()
         await self.market.close()

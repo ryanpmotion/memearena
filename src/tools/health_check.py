@@ -194,9 +194,13 @@ def analyze(
             f"SOL ${sol_price:.2f}, 1h={sol_regime.get('sol_1h_pct')}%, 5m={sol_regime.get('sol_5m_pct')}%.",
         )
 
-    # 2. Feed health checks (rugcheck is on-demand per candidate, geckoterminal_1h has a 45m cache TTL)
-    expected_ok_feeds = ("dexscreener", "rugcheck", "geckoterminal_1h", "rsi_swing_scan", "bb_reclaim_scan", "pb_reclaim_scan", "helius")
-    periodic_feeds = {"dexscreener", "rsi_swing_scan", "bb_reclaim_scan", "pb_reclaim_scan", "helius"}
+    # 2. Feed health checks (rugcheck is on-demand per candidate; Arena v8 uses zero-429 cex_ohlcv_feed)
+    if "cex_ohlcv_feed" in feeds:
+        expected_ok_feeds = ("dexscreener", "rugcheck", "cex_ohlcv_feed", "donch_kc_4h_scan", "rsi_swing_4h_scan", "nfi_bull_1h_scan", "helius")
+        periodic_feeds = {"dexscreener", "donch_kc_4h_scan", "rsi_swing_4h_scan", "nfi_bull_1h_scan"}
+    else:
+        expected_ok_feeds = ("dexscreener", "rugcheck", "geckoterminal_1h", "rsi_swing_scan", "bb_reclaim_scan", "pb_reclaim_scan", "helius")
+        periodic_feeds = {"dexscreener", "rsi_swing_scan", "bb_reclaim_scan", "pb_reclaim_scan", "helius"}
     for fname in expected_ok_feeds:
         finfo = feeds.get(fname)
         if not finfo:
@@ -255,9 +259,9 @@ def analyze(
         if paused:
             add("WARN", sname, f"{sname} is PAUSED", "Strategy will not open new positions.")
 
-        # Not moving / not trading detection (1h swing strategies need a longer warmup than fast trackers)
-        is_1h_swing = sname in ("rsi_swing", "bb_reclaim", "pb_reclaim")
-        min_cycles = 200 if is_1h_swing else 25
+        # Not moving / not trading detection (4h/1h regime-gated swing strategies intentionally wait in CHOP/BEAR)
+        is_1h_swing = sname in ("rsi_swing", "bb_reclaim", "pb_reclaim", "donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h")
+        min_cycles = 400 if sname in ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h") else (200 if is_1h_swing else 25)
         if closed == 0 and open_cnt == 0 and cycle_count >= min_cycles:
             sev = "WARN" if (blocked_cnt > 0 or regime_name == "RISK_OFF" or is_1h_swing) else "CRITICAL"
             reason_hint = ""

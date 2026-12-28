@@ -668,13 +668,13 @@ def test_paper_engine_blocks_duplicate_mint_across_strategies(tmp_path: Path) ->
         sells_5m=10,
     )
     sig_rsi = StrategySignal(
-        strategy="rsi_swing",
+        strategy="rsi_swing_4h",
         mint="MINT_USELESS",
         symbol="USELESS",
         name="USELESS",
         side="BUY",
         confidence=0.8,
-        source="ohlcv_1h_rsi_swing",
+        source="cex_4h_rsi_swing_4h",
         reason="test",
         market=mkt,
         timestamp=time.time(),
@@ -682,9 +682,9 @@ def test_paper_engine_blocks_duplicate_mint_across_strategies(tmp_path: Path) ->
     with engine._conn() as conn:
         engine._execute_buy(conn, sig_rsi, 7.0)
 
-    # Second strategy (bb_reclaim) must skip because max_strategies_per_mint=1
+    # Second strategy (donch_kc_4h) must skip because max_strategies_per_mint=1
     engine.market.fetch_rugcheck = AsyncMock()
-    sig_bb = StrategySignal(**{**sig_rsi.__dict__, "strategy": "bb_reclaim", "source": "ohlcv_1h_bb_reclaim"})
+    sig_bb = StrategySignal(**{**sig_rsi.__dict__, "strategy": "donch_kc_4h", "source": "cex_4h_donch_kc_4h"})
     asyncio.run(engine._process_buy_signal(sig_bb))
     assert engine.market.fetch_rugcheck.await_count == 0
     with engine._conn() as conn:
@@ -854,3 +854,72 @@ def test_dog_swing_6_disabled_in_smart_wallets() -> None:
     dog = [w for w in wallets if w["address"] == "24LxUByK4rQzJRW4qFmaoA3nbKt21YdoQwhEaywtSsC2"]
     assert len(dog) == 1
     assert dog[0]["enabled"] is False
+
+
+def test_smart_money_helius_429_backoff_and_throttle(tmp_path: Path) -> None:
+    import httpx
+    from src.market.live_data import LiveMarketClient
+    from src.strategies.smart_money import SmartMoneyStrategy
+
+    async def _run() -> None:
+        mkt = LiveMarketClient()
+        sm = SmartMoneyStrategy(mkt, wallets_path=tmp_path / "w.json", helius_api_key="test-key")
+        calls = {"n": 0}
+
+        async def fake_get(*args, **kwargs):
+            calls["n"] += 1
+            req = httpx.Request("GET", "https://api.helius.xyz/v0/addresses/ADDR1/transactions")
+            if calls["n"] == 1:
+                return httpx.Response(429, text="rate limited", request=req)
+            return httpx.Response(200, json=[], request=req)
+
+        sm._client.get = fake_get  # type: ignore[method-assign]
+        await sm._poll_wallet_helius("ADDR1", "W1")
+        assert sm._helius_consecutive_429 == 1
+        assert sm._helius_backoff_until > time.time() + 200
+        assert "300s" in sm.health["helius"]["error"]
+        assert "test-key" not in sm.health["helius"]["error"]
+
+        # Second call during backoff must skip network completely
+        await sm._poll_wallet_helius("ADDR1", "W1")
+        assert calls["n"] == 1
+
+        # Once backoff expires, 200 OK clears streak & restores ok status
+        sm._helius_backoff_until = 0.0
+        await sm._poll_wallet_helius("ADDR1", "W1")
+        assert calls["n"] == 2
+        assert sm._helius_consecutive_429 == 0
+        assert sm.health["helius"]["status"] == "ok"
+        await sm.close()
+        await mkt.close()
+
+    asyncio.run(_run())
+
+
+def test_arena_v8_strategies_evaluate_cleanly() -> None:
+    from src.research.lab_v7_tournament import Bar
+    from src.strategies.arena_v8_strategies import (
+        DonchKc4hStrategy,
+        NfiBull1hStrategy,
+        RsiSwing4hStrategy,
+    )
+    from src.strategies.cex_ohlcv_feed import SharedCexOhlcvFeed
+
+    feed = SharedCexOhlcvFeed()
+    bars = [Bar(1_700_000_000 + i * 14400, 100.0 + i * 0.2, 101.0 + i * 0.2, 99.0 + i * 0.2, 100.5 + i * 0.2, 50_000.0) for i in range(220)]
+    feed._cache_4h["SOL"] = (time.time(), bars)
+    feed._cache_1h["SOL"] = (time.time(), bars)
+    feed._last_refresh_1h = time.time()
+    feed._last_refresh_4h = time.time()
+    feed.sol_regime = "BULL"
+
+    async def _run() -> None:
+        for cls in (DonchKc4hStrategy, RsiSwing4hStrategy, NfiBull1hStrategy):
+            s = cls(feed)
+            sigs, alerts = await s.scan()
+            assert isinstance(sigs, list) and alerts == []
+            assert s.health[f"{cls.NAME}_scan"]["status"] == "ok"
+            assert s.health[f"{cls.NAME}_scan"]["items"] == 1
+        await feed.close()
+
+    asyncio.run(_run())

@@ -123,19 +123,19 @@
   <div id="feedsBar" class="feeds"></div>
 
   <div class="arena" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));">
-    <div class="card social" id="card-rsi_swing"></div>
-    <div class="card" id="card-bb_reclaim" style="border-top:3px solid #f59e0b;"></div>
-    <div class="card" id="card-pb_reclaim" style="border-top:3px solid #22c55e;"></div>
+    <div class="card social" id="card-donch_kc_4h"></div>
+    <div class="card" id="card-rsi_swing_4h" style="border-top:3px solid #f59e0b;"></div>
+    <div class="card" id="card-nfi_bull_1h" style="border-top:3px solid #22c55e;"></div>
     <div class="card smart" id="card-smart_money"></div>
   </div>
 
   <div class="card" style="margin-bottom:14px;">
     <div class="card-head">
-      <div class="card-title">Head-to-Head Equity Curve (Real-Time Mark-to-Market)</div>
+      <div class="card-title">Head-to-Head Equity Curve (Arena v8 — 208d Proven Champions)</div>
       <div class="sub">
-        <span style="color:#38bdf8">● 1h RSI Swing</span> &nbsp;&nbsp;
-        <span style="color:#f59e0b">● 1h BB Reclaim</span> &nbsp;&nbsp;
-        <span style="color:#22c55e">● 1h Pullback Reclaim</span> &nbsp;&nbsp;
+        <span style="color:#38bdf8">● 4h Donch/KC (BULL)</span> &nbsp;&nbsp;
+        <span style="color:#f59e0b">● 4h RSI Swing</span> &nbsp;&nbsp;
+        <span style="color:#22c55e">● 1h NFI Dip (BULL)</span> &nbsp;&nbsp;
         <span style="color:#a78bfa">● Smart-Money Tracker</span>
       </div>
     </div>
@@ -332,19 +332,19 @@ function render(state) {
     return `<span class="pill" title="${esc(info.error || '')}"><span class="pdot ${cls}"></span><b>${esc(name)}</b>: ${esc(st)}</span>`;
   }).join("");
 
-  const rs = state.strategies.rsi_swing;
-  const bb = state.strategies.bb_reclaim;
-  const pb = state.strategies.pb_reclaim;
+  const d4 = state.strategies.donch_kc_4h;
+  const r4 = state.strategies.rsi_swing_4h;
+  const n1 = state.strategies.nfi_bull_1h;
   const sw = state.strategies.smart_money;
-  const maxEq = Math.max(rs ? rs.equity_usd : 0, bb ? bb.equity_usd : 0, pb ? pb.equity_usd : 0, sw ? sw.equity_usd : 0);
-  if (rs) renderStrategyCard("rsi_swing", "1h RSI Swing Reclaim", rs, rs.equity_usd === maxEq && maxEq > 0);
-  if (bb) renderStrategyCard("bb_reclaim", "1h BB Reclaim Swing", bb, bb.equity_usd === maxEq && maxEq > 0);
-  if (pb) renderStrategyCard("pb_reclaim", "1h Pullback Reclaim", pb, pb.equity_usd === maxEq && maxEq > 0);
+  const maxEq = Math.max(d4 ? d4.equity_usd : 0, r4 ? r4.equity_usd : 0, n1 ? n1.equity_usd : 0, sw ? sw.equity_usd : 0);
+  if (d4) renderStrategyCard("donch_kc_4h", "4h Donch/KC Breakout (BULL)", d4, d4.equity_usd === maxEq && maxEq > 0);
+  if (r4) renderStrategyCard("rsi_swing_4h", "4h RSI Oversold Swing", r4, r4.equity_usd === maxEq && maxEq > 0);
+  if (n1) renderStrategyCard("nfi_bull_1h", "1h NFI Dip Reclaim (BULL)", n1, n1.equity_usd === maxEq && maxEq > 0);
   if (sw) renderStrategyCard("smart_money", "Smart-Money Tracker", sw, sw.equity_usd === maxEq && maxEq > 0);
   renderChart(
-    (rs && rs.equity_curve) || [],
-    (bb && bb.equity_curve) || [],
-    (pb && pb.equity_curve) || [],
+    (d4 && d4.equity_curve) || [],
+    (r4 && r4.equity_curve) || [],
+    (n1 && n1.equity_curve) || [],
     (sw && sw.equity_curve) || []
   );
 
