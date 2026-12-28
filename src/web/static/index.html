@@ -122,9 +122,10 @@
 
   <div id="feedsBar" class="feeds"></div>
 
-  <div class="arena" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr));">
+  <div class="arena" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));">
     <div class="card social" id="card-rsi_swing"></div>
     <div class="card" id="card-bb_reclaim" style="border-top:3px solid #f59e0b;"></div>
+    <div class="card" id="card-pb_reclaim" style="border-top:3px solid #22c55e;"></div>
     <div class="card smart" id="card-smart_money"></div>
   </div>
 
@@ -134,6 +135,7 @@
       <div class="sub">
         <span style="color:#38bdf8">● 1h RSI Swing</span> &nbsp;&nbsp;
         <span style="color:#f59e0b">● 1h BB Reclaim</span> &nbsp;&nbsp;
+        <span style="color:#22c55e">● 1h Pullback Reclaim</span> &nbsp;&nbsp;
         <span style="color:#a78bfa">● Smart-Money Tracker</span>
       </div>
     </div>
@@ -275,12 +277,13 @@ function renderStrategyCard(id, title, s, isLead) {
   `;
 }
 
-function renderChart(rsiCurve, bbCurve, smartCurve) {
+function renderChart(rsiCurve, bbCurve, pbCurve, smartCurve) {
   const svg = document.getElementById("equityChart");
   const W = 900, H = 220, P = 34;
   const series = [
     { data: rsiCurve || [], color: "#38bdf8" },
     { data: bbCurve || [], color: "#f59e0b" },
+    { data: pbCurve || [], color: "#22c55e" },
     { data: smartCurve || [], color: "#a78bfa" },
   ];
   const allVals = [
@@ -331,14 +334,17 @@ function render(state) {
 
   const rs = state.strategies.rsi_swing;
   const bb = state.strategies.bb_reclaim;
+  const pb = state.strategies.pb_reclaim;
   const sw = state.strategies.smart_money;
-  const maxEq = Math.max(rs ? rs.equity_usd : 0, bb ? bb.equity_usd : 0, sw ? sw.equity_usd : 0);
+  const maxEq = Math.max(rs ? rs.equity_usd : 0, bb ? bb.equity_usd : 0, pb ? pb.equity_usd : 0, sw ? sw.equity_usd : 0);
   if (rs) renderStrategyCard("rsi_swing", "1h RSI Swing Reclaim", rs, rs.equity_usd === maxEq && maxEq > 0);
   if (bb) renderStrategyCard("bb_reclaim", "1h BB Reclaim Swing", bb, bb.equity_usd === maxEq && maxEq > 0);
+  if (pb) renderStrategyCard("pb_reclaim", "1h Pullback Reclaim", pb, pb.equity_usd === maxEq && maxEq > 0);
   if (sw) renderStrategyCard("smart_money", "Smart-Money Tracker", sw, sw.equity_usd === maxEq && maxEq > 0);
   renderChart(
     (rs && rs.equity_curve) || [],
     (bb && bb.equity_curve) || [],
+    (pb && pb.equity_curve) || [],
     (sw && sw.equity_curve) || []
   );
 
@@ -366,7 +372,7 @@ function render(state) {
         const pnl = p.current_value_usd - p.entry_value_usd;
         const pct = p.entry_value_usd > 0 ? (pnl / p.entry_value_usd * 100) : 0;
         return `<tr>
-          <td><span class="tag ${p.strategy==='rsi_swing'?'social':(p.strategy==='bb_reclaim'?'inj':'smart')}">${p.strategy==='rsi_swing'?'RSI':(p.strategy==='bb_reclaim'?'BB':'SMART')}</span></td>
+          <td><span class="tag ${p.strategy==='rsi_swing'?'social':(p.strategy==='bb_reclaim'?'inj':(p.strategy==='pb_reclaim'?'buy':'smart'))}">${p.strategy==='rsi_swing'?'RSI':(p.strategy==='bb_reclaim'?'BB':(p.strategy==='pb_reclaim'?'PB':'SMART'))}</span></td>
           <td><a href="${esc(p.url)}" target="_blank">${esc(p.symbol)}</a></td>
           <td>${fmtPrice(p.entry_price)}</td>
           <td>${fmtPrice(p.current_price)}</td>
@@ -380,7 +386,7 @@ function render(state) {
   document.getElementById("tradesBody").innerHTML = state.trades.length
     ? state.trades.map(t => `<tr>
         <td>${fmtTime(t.timestamp)}</td>
-        <td><span class="tag ${t.strategy==='rsi_swing'?'social':(t.strategy==='bb_reclaim'?'inj':'smart')}">${t.strategy==='rsi_swing'?'RSI':(t.strategy==='bb_reclaim'?'BB':'SM')}</span></td>
+        <td><span class="tag ${t.strategy==='rsi_swing'?'social':(t.strategy==='bb_reclaim'?'inj':(t.strategy==='pb_reclaim'?'buy':'smart'))}">${t.strategy==='rsi_swing'?'RSI':(t.strategy==='bb_reclaim'?'BB':(t.strategy==='pb_reclaim'?'PB':'SM'))}</span></td>
         <td><span class="tag ${t.side==='BUY'?'buy':'sell'}">${t.side}</span></td>
         <td>${esc(t.symbol)}</td>
         <td>${fmtPrice(t.price)}</td>
@@ -394,7 +400,7 @@ function render(state) {
   document.getElementById("blockedBody").innerHTML = state.blocked_events.length
     ? state.blocked_events.map(b => `<tr>
         <td>${fmtTime(b.timestamp)}</td>
-        <td><span class="tag ${b.strategy==='rsi_swing'?'social':(b.strategy==='bb_reclaim'?'inj':'smart')}">${b.strategy==='rsi_swing'?'RSI':(b.strategy==='bb_reclaim'?'BB':'SM')}</span></td>
+        <td><span class="tag ${b.strategy==='rsi_swing'?'social':(b.strategy==='bb_reclaim'?'inj':(b.strategy==='pb_reclaim'?'buy':'smart'))}">${b.strategy==='rsi_swing'?'RSI':(b.strategy==='bb_reclaim'?'BB':(b.strategy==='pb_reclaim'?'PB':'SM'))}</span></td>
         <td>${esc(b.symbol)} ${b.is_injection?'<span class="tag inj">INJECTION</span>':''}</td>
         <td style="color:var(--muted)">${esc(b.reason)}</td>
       </tr>`).join("")

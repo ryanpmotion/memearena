@@ -78,7 +78,7 @@ def test_health_check_detects_ok_and_starvation() -> None:
         },
         "feeds": {
             name: {"status": "ok", "last_ok": now - 5, "error": ""}
-            for name in ("dexscreener", "rugcheck", "geckoterminal_1h", "rsi_swing_scan", "bb_reclaim_scan", "helius")
+            for name in ("dexscreener", "rugcheck", "geckoterminal_1h", "rsi_swing_scan", "bb_reclaim_scan", "pb_reclaim_scan", "helius")
         },
         "strategies": {
             "mean_reversion": {
@@ -209,7 +209,7 @@ def test_health_check_parses_sell_reason_gap_down() -> None:
         },
         "feeds": {
             name: {"status": "ok", "last_ok": now - 5, "error": ""}
-            for name in ("dexscreener", "rugcheck", "geckoterminal_1h", "rsi_swing_scan", "bb_reclaim_scan", "helius")
+            for name in ("dexscreener", "rugcheck", "geckoterminal_1h", "rsi_swing_scan", "bb_reclaim_scan", "pb_reclaim_scan", "helius")
         },
         "strategies": {
             "mean_reversion": {
@@ -307,6 +307,7 @@ def test_health_check_does_not_flag_ondemand_rugcheck_idle_as_stale() -> None:
             "geckoterminal_1h": {"status": "ok", "last_ok": now - 1800, "error": ""},
             "rsi_swing_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
             "bb_reclaim_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
+            "pb_reclaim_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
             "helius": {"status": "ok", "last_ok": now - 5, "error": ""},
         },
         "strategies": {
@@ -711,6 +712,7 @@ def test_health_check_monitors_gecko_dedups_findings_and_requires_repeated_flips
             "geckoterminal_1h": {"status": "degraded", "last_ok": now - 500, "error": "HTTP 429"},
             "rsi_swing_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
             "bb_reclaim_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
+            "pb_reclaim_scan": {"status": "ok", "last_ok": now - 5, "error": ""},
             "helius": {"status": "ok", "last_ok": now - 5, "error": ""},
         },
         "strategies": {

@@ -148,7 +148,7 @@ class RiskGuardrails:
                 f"BLOCKED_LOW_LIQUIDITY: ${m.liquidity_usd:,.0f} < ${self.cfg.min_liquidity_usd:,.0f}"
             )
 
-        is_1h_swing = signal.strategy in ("rsi_swing", "bb_reclaim")
+        is_1h_swing = signal.strategy in ("rsi_swing", "bb_reclaim", "pb_reclaim")
         min_vol5 = 500.0 if is_1h_swing else self.cfg.min_volume_5m_usd
         vol5_ok = m.volume_5m_usd >= min_vol5
         checks["min_volume_5m_ok"] = vol5_ok

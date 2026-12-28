@@ -14,11 +14,12 @@ from src.models import StrategySignal
 from src.risk.guardrails import RiskGuardrails, dex_swap_fee_bps
 from src.strategies.bb_reclaim import BbReclaimStrategy
 from src.strategies.ohlcv_cache import SharedOhlcv1hClient
+from src.strategies.pb_reclaim import PbReclaimStrategy
 from src.strategies.rsi_swing import RsiSwingStrategy
 from src.strategies.smart_money import SmartMoneyStrategy
 
-STRATEGIES = ("rsi_swing", "bb_reclaim", "smart_money")
-SWING_STRATEGIES = ("rsi_swing", "bb_reclaim")
+STRATEGIES = ("rsi_swing", "bb_reclaim", "pb_reclaim", "smart_money")
+SWING_STRATEGIES = ("rsi_swing", "bb_reclaim", "pb_reclaim")
 
 
 class PaperTradingEngine:
@@ -32,6 +33,7 @@ class PaperTradingEngine:
         self.ohlcv_1h = SharedOhlcv1hClient(cache_ttl=2700.0, pool_ttl=1800.0)
         self.rival_strategy = RsiSwingStrategy(self.market, self.ohlcv_1h)
         self.breakout_strategy = BbReclaimStrategy(self.market, self.ohlcv_1h)
+        self.pullback_strategy = PbReclaimStrategy(self.market, self.ohlcv_1h)
         self.smart_strategy = SmartMoneyStrategy(
             self.market,
             wallets_path=config.wallets_path,
@@ -599,7 +601,12 @@ class PaperTradingEngine:
                     if pnl_pct <= -0.12:
                         exit_reason = f"STOP_LOSS ({pnl_pct*100:.1f}%)"
                     elif pos["mint"] in signal_exit_mints.get(pos["strategy"], set()):
-                        tag = "RSI_SWING_EXIT" if pos["strategy"] == "rsi_swing" else "BB_UPPER_EXIT"
+                        if pos["strategy"] == "rsi_swing":
+                            tag = "RSI_SWING_EXIT"
+                        elif pos["strategy"] == "pb_reclaim":
+                            tag = "PB_RECLAIM_EXIT"
+                        else:
+                            tag = "BB_UPPER_EXIT"
                         exit_reason = f"{tag} ({pnl_pct*100:+.1f}%)"
                     elif age_min >= rc.swing_max_hold_minutes:  # configurable 1h swing max hold (default 24h)
                         exit_reason = f"TIME_STOP ({age_min/60.0:.1f}h held, {pnl_pct*100:+.1f}%)"
@@ -741,15 +748,22 @@ class PaperTradingEngine:
                 social_task = self.rival_strategy.scan()
                 smart_task = self.smart_strategy.scan()
                 breakout_task = self.breakout_strategy.scan()
-                (rival_signals, inj_alerts), (smart_signals, _wallet_evts), (breakout_signals, sqz_alerts) = await asyncio.gather(
-                    social_task, smart_task, breakout_task
+                pullback_task = self.pullback_strategy.scan()
+                (
+                    (rival_signals, inj_alerts),
+                    (smart_signals, _wallet_evts),
+                    (breakout_signals, sqz_alerts),
+                    (pullback_signals, pb_alerts),
+                ) = await asyncio.gather(
+                    social_task, smart_task, breakout_task, pullback_task
                 )
-                all_inj_alerts = inj_alerts + sqz_alerts
+                all_inj_alerts = inj_alerts + sqz_alerts + pb_alerts
 
                 smart_sell_mints = {s.mint for s in smart_signals if s.side == "SELL"}
                 signal_exit_mints = {
                     "rsi_swing": {s.mint for s in rival_signals if s.side == "SELL"},
                     "bb_reclaim": {s.mint for s in breakout_signals if s.side == "SELL"},
+                    "pb_reclaim": {s.mint for s in pullback_signals if s.side == "SELL"},
                 }
                 await self._mark_to_market_and_exits(smart_sell_mints, signal_exit_mints)
 
@@ -769,8 +783,11 @@ class PaperTradingEngine:
                     for sig in breakout_signals:
                         if sig.side == "BUY":
                             await self._process_buy_signal(sig)
+                    for sig in pullback_signals:
+                        if sig.side == "BUY":
+                            await self._process_buy_signal(sig)
 
-                # Save equity snapshots for both strategies
+                # Save equity snapshots for all strategies
                 now = time.time()
                 with self._conn() as conn:
                     for strat in STRATEGIES:
@@ -788,6 +805,7 @@ class PaperTradingEngine:
                     "cycle": self.cycle_count,
                     "rsi_swing_signals": len([s for s in rival_signals if s.side == "BUY"]),
                     "bb_reclaim_signals": len([s for s in breakout_signals if s.side == "BUY"]),
+                    "pb_reclaim_signals": len([s for s in pullback_signals if s.side == "BUY"]),
                     "smart_signals": len(smart_signals),
                     "duration_ms": self.last_cycle_duration_ms,
                 }
@@ -973,6 +991,7 @@ class PaperTradingEngine:
                 "geckoterminal_1h": self.ohlcv_1h.health,
                 **self.rival_strategy.health,
                 **self.breakout_strategy.health,
+                **self.pullback_strategy.health,
                 **self.smart_strategy.health,
             },
             "strategies": strategies_out,
@@ -987,6 +1006,7 @@ class PaperTradingEngine:
     async def close(self) -> None:
         await self.rival_strategy.close()
         await self.breakout_strategy.close()
+        await self.pullback_strategy.close()
         await self.ohlcv_1h.close()
         await self.smart_strategy.close()
         await self.market.close()
