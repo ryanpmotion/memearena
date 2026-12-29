@@ -38,3 +38,20 @@ jobs:
           name: lab-leaderboard
           path: data/lab_leaderboard.json
           retention-days: 30
+
+      - name: Refresh 16-major 208d dataset & run MajorArena tournament
+        run: |
+          python3 -m src.research.major_auto_tuner --refresh | tee /tmp/major_lab_out.txt
+          {
+            echo "## MajorArena (/major) Weekly Self-Improvement Leaderboard"
+            echo '```'
+            cat /tmp/major_lab_out.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload MajorArena leaderboard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: major-lab-leaderboard
+          path: data/major_lab_leaderboard.json
+          retention-days: 30
