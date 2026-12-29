@@ -1,12 +1,14 @@
-"""MajorArena Live Strategies — Backtest-Validated 208-Day Quant Champions.
+"""MajorArena Live Strategies — Backtest-Validated Quant Champions + Active Lab.
 
-All 5 strategies were validated on 16 real Binance Vision majors (208.3 days,
-BULL 30.6% | CHOP 28.2% | BEAR 41.2%, zero lookahead, SL-first, Ex-Top-2 > 1.0):
-  1. `donch_kc_4h_bull`     — LONG  | PF 2.23 | Ex2PF 1.81 | MaxDD 5.9%
-  2. `donch_turtle_4h_bull` — LONG  | PF 2.10 | Ex2PF 1.79 | MaxDD 6.5%
-  3. `connors_rsi2_4h_bull` — LONG  | PF 1.50 | Ex2PF 1.42 | WR 67.9% | IS+ & OOS+
-  4. `ema_pullback_4h_bull` — LONG  | PF 1.32 | Ex2PF 1.05 | IS+ & OOS+
-  5. `short_ema_pb_4h_bear` — SHORT | PF 1.35 | Ex2PF 1.22 | OOS +$19.13 (BEAR alpha)
+Updated from 730-day (2-year) Binance Vision Lab v4 across 16 liquid majors:
+  1. `donch_kc_4h_bull`          — LONG | 208d PF 2.23 | 730d PF 1.22 (BTC BULL)
+  2. `donch_turtle_4h_bull`      — LONG | 208d PF 2.10 | 730d PF 1.13 (BTC BULL)
+  3. `connors_rsi2_4h_bull`      — LONG | 208d PF 1.50 | WR 67.9% (BTC BULL)
+  4. `ema_pullback_4h_bull`      — LONG | 208d PF 1.32 | IS+ & OOS+ (BTC BULL)
+  5. `chop_squeeze_breakout_4h`  — L/S  | 730d PF 1.69 | Ex2PF 1.43 | IS+ & OOS+ (BTC CHOP)
+  6. `squeeze_lab_4h_all`        — L/S  | Active higher-frequency all-regime squeeze lab (paper learning)
+
+Note: Retired `short_ema_pb_4h_bear` after 730-day Lab v4 exposed -$9.41 (PF 0.96, MaxDD 50.8%).
 """
 from __future__ import annotations
 
@@ -110,23 +112,50 @@ MAJOR_STRATEGY_META: dict[str, MajorStrategyMeta] = {
         backtest_dd_pct=9.2,
         description="Trend continuation entry: EMA21>55>200 stack, wick touches EMA21 and closes green above it. Profitable both IS & OOS.",
     ),
-    "short_ema_pb_4h_bear": MajorStrategyMeta(
-        key="short_ema_pb_4h_bear",
-        label="4h Bear EMA Pullback Short",
-        direction="SHORT",
+    "chop_squeeze_breakout_4h": MajorStrategyMeta(
+        key="chop_squeeze_breakout_4h",
+        label="4h Chop Squeeze Breakout",
+        direction="BOTH",
         timeframe="4h",
-        color="#f43f5e",
-        sl_pct=0.08,
+        color="#14b8a6",
+        sl_pct=0.06,
         max_hold_hours=144.0,
-        regime_note="BTC BEAR only (Perp)",
-        backtest_pf=1.35,
-        backtest_ex2_pf=1.22,
-        backtest_wr=29.4,
-        backtest_net_usd=14.31,
-        backtest_dd_pct=13.9,
-        description="Two-sided BEAR alpha (perpetuals): EMA21<55<200, rally rejects EMA21 red. Keeps arena earning during crypto bear regimes.",
+        regime_note="BTC CHOP (L/S)",
+        backtest_pf=1.69,
+        backtest_ex2_pf=1.43,
+        backtest_wr=34.2,
+        backtest_net_usd=38.15,
+        backtest_dd_pct=17.4,
+        description="#1 730-day Lab v4 winner (IS +$21.53, OOS +$16.62, 2x Taker PF 1.60). Fires on BB width <= p25 squeeze breakout with 1.5x volume.",
+    ),
+    "squeeze_lab_4h_all": MajorStrategyMeta(
+        key="squeeze_lab_4h_all",
+        label="4h Active Squeeze Lab",
+        direction="BOTH",
+        timeframe="4h",
+        color="#ec4899",
+        sl_pct=0.045,
+        max_hold_hours=72.0,
+        regime_note="ALL regimes (Paper Lab)",
+        backtest_pf=1.0,
+        backtest_ex2_pf=1.0,
+        backtest_wr=35.0,
+        backtest_net_usd=0.0,
+        backtest_dd_pct=20.0,
+        description="Higher-frequency all-regime paper-learning lab: BB width <= p40 squeeze breakout with 1.25x volume, tighter 4.5% SL / 72h hold.",
     ),
 }
+
+
+def _bb_width_and_pct(ind: dict[str, list[Any]], pct: float, lookback: int = 120) -> tuple[list[float], list[float]]:
+    n = len(ind["sma20"])
+    bb_w = [(ind["bb_up"][j] - ind["bb_lo"][j]) / max(ind["sma20"][j], 1e-12) for j in range(n)]
+    p_arr = [0.0] * n
+    for j in range(n):
+        win = sorted(bb_w[max(0, j - (lookback - 1)) : j + 1])
+        idx = int(pct * (len(win) - 1))
+        p_arr[j] = win[idx]
+    return bb_w, p_arr
 
 
 def evaluate_major_signals(
@@ -134,6 +163,7 @@ def evaluate_major_signals(
     symbol: str,
     bars: list[Bar],
     regime: str,
+    open_direction: str | None = None,
 ) -> MajorSignal | None:
     """Evaluate the latest completed 4h bar for one strategy & symbol."""
     if len(bars) < 210:
@@ -197,20 +227,98 @@ def evaluate_major_signals(
             if buy
             else f"Exit EMA55 break | {regime}"
         )
-    elif strategy_key == "short_ema_pb_4h_bear":
-        buy = (
-            regime == "BEAR"
-            and ind["ema21"][i] < ind["ema55"][i] < ind["ema200"][i]
-            and b.h >= ind["ema21"][i]
-            and b.c < ind["ema21"][i]
-            and b.c < b.o
-        )
-        sell = b.c > ind["ema55"][i] or regime == "BULL"
-        reason = (
-            f"SHORT EMA21 rejection | 21<55<200 | {regime}"
-            if buy
-            else f"Cover SHORT | >EMA55={b.c > ind['ema55'][i]} | {regime}"
-        )
+    elif strategy_key == "chop_squeeze_breakout_4h":
+        bb_w, bb_w_p25 = _bb_width_and_pct(ind, 0.25)
+        vol_ok = b.v > 1.5 * max(ind["vol_sma20"][i], 1e-12)
+        squeezed = bb_w[i - 1] <= bb_w_p25[i - 1]
+        if regime == "CHOP" and squeezed and vol_ok:
+            if b.c > ind["bb_up"][i]:
+                return MajorSignal(
+                    strategy=strategy_key,
+                    symbol=symbol,
+                    action="OPEN",
+                    direction="LONG",
+                    price=b.c,
+                    reason=f"Chop Squeeze UP | BBw={bb_w[i-1]:.3f}<=p25 | vol>1.5x",
+                    regime=regime,
+                )
+            if b.c < ind["bb_lo"][i]:
+                return MajorSignal(
+                    strategy=strategy_key,
+                    symbol=symbol,
+                    action="OPEN",
+                    direction="SHORT",
+                    price=b.c,
+                    reason=f"Chop Squeeze DOWN | BBw={bb_w[i-1]:.3f}<=p25 | vol>1.5x",
+                    regime=regime,
+                )
+        if open_direction == "LONG" and (b.c < ind["sma20"][i] or regime == "BEAR"):
+            return MajorSignal(
+                strategy=strategy_key,
+                symbol=symbol,
+                action="CLOSE",
+                direction="LONG",
+                price=b.c,
+                reason=f"Exit Squeeze LONG | <SMA20={b.c < ind['sma20'][i]} | {regime}",
+                regime=regime,
+            )
+        if open_direction == "SHORT" and (b.c > ind["sma20"][i] or regime == "BULL"):
+            return MajorSignal(
+                strategy=strategy_key,
+                symbol=symbol,
+                action="CLOSE",
+                direction="SHORT",
+                price=b.c,
+                reason=f"Cover Squeeze SHORT | >SMA20={b.c > ind['sma20'][i]} | {regime}",
+                regime=regime,
+            )
+        return None
+    elif strategy_key == "squeeze_lab_4h_all":
+        bb_w, bb_w_p40 = _bb_width_and_pct(ind, 0.40)
+        vol_ok = b.v > 1.25 * max(ind["vol_sma20"][i], 1e-12)
+        squeezed = bb_w[i - 1] <= bb_w_p40[i - 1]
+        if squeezed and vol_ok:
+            if b.c > ind["bb_up"][i]:
+                return MajorSignal(
+                    strategy=strategy_key,
+                    symbol=symbol,
+                    action="OPEN",
+                    direction="LONG",
+                    price=b.c,
+                    reason=f"Active Squeeze UP | BBw<=p40 | vol>1.25x | {regime}",
+                    regime=regime,
+                )
+            if b.c < ind["bb_lo"][i]:
+                return MajorSignal(
+                    strategy=strategy_key,
+                    symbol=symbol,
+                    action="OPEN",
+                    direction="SHORT",
+                    price=b.c,
+                    reason=f"Active Squeeze DOWN | BBw<=p40 | vol>1.25x | {regime}",
+                    regime=regime,
+                )
+        if open_direction == "LONG" and b.c < ind["sma20"][i]:
+            return MajorSignal(
+                strategy=strategy_key,
+                symbol=symbol,
+                action="CLOSE",
+                direction="LONG",
+                price=b.c,
+                reason=f"Exit Lab LONG | <SMA20 | {regime}",
+                regime=regime,
+            )
+        if open_direction == "SHORT" and b.c > ind["sma20"][i]:
+            return MajorSignal(
+                strategy=strategy_key,
+                symbol=symbol,
+                action="CLOSE",
+                direction="SHORT",
+                price=b.c,
+                reason=f"Cover Lab SHORT | >SMA20 | {regime}",
+                regime=regime,
+            )
+        return None
     else:
         return None
 

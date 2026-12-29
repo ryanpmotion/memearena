@@ -281,23 +281,23 @@ class MajorArenaEngine:
                             self._close_position(pos, px, f"TIME_STOP ({meta.max_hold_hours:.0f}h)", regime)
                             closed += 1
 
-                # 2. Evaluate completed 4h bars for all 5 strategies
+                # 2. Evaluate completed 4h bars for all MajorArena strategies
                 for s in self.strategies:
                     if self.strategy_paused.get(s):
                         continue
                     for sym in self.feed.symbols():
                         bars = self.feed.get_4h(sym)
-                        sig = evaluate_major_signals(s, sym, bars, regime)
+                        pos = self._conn.execute(
+                            "SELECT * FROM positions WHERE strategy=? AND symbol=?", (s, sym)
+                        ).fetchone()
+                        open_dir = str(pos["direction"]) if pos else None
+                        sig = evaluate_major_signals(s, sym, bars, regime, open_direction=open_dir)
                         if not sig:
                             continue
-                        if sig.action == "CLOSE":
-                            pos = self._conn.execute(
-                                "SELECT * FROM positions WHERE strategy=? AND symbol=?", (s, sym)
-                            ).fetchone()
-                            if pos:
-                                self._close_position(pos, prices.get(sym, sig.price), sig.reason, regime)
-                                closed += 1
-                        elif sig.action == "OPEN":
+                        if sig.action == "CLOSE" and pos:
+                            self._close_position(pos, prices.get(sym, sig.price), sig.reason, regime)
+                            closed += 1
+                        elif sig.action == "OPEN" and not pos:
                             if self._open_position(sig, prices):
                                 opened += 1
 

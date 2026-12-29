@@ -36,24 +36,24 @@ def test_major_engine_long_and_short_pnl_and_shadow_taker(tmp_path: Path) -> Non
 
         # SHORT +10% gain (price drops 100 -> 90) on ETH
         sig_short = MajorSignal(
-            strategy="short_ema_pb_4h_bear",
+            strategy="chop_squeeze_breakout_4h",
             symbol="ETH",
             action="OPEN",
             direction="SHORT",
             price=100.0,
             reason="test short",
-            regime="BEAR",
+            regime="CHOP",
         )
         assert eng._open_position(sig_short, {"ETH": 100.0})
-        pos_s = eng._open_positions("short_ema_pb_4h_bear")[0]
+        pos_s = eng._open_positions("chop_squeeze_breakout_4h")[0]
         assert float(pos_s["stop_price"]) > 100.0
-        eng._close_position(pos_s, 90.0, "COVER", "BEAR")
+        eng._close_position(pos_s, 90.0, "COVER", "CHOP")
 
         snap2 = eng.get_snapshot()
-        p_short = snap2["portfolios"]["short_ema_pb_4h_bear"]
+        p_short = snap2["portfolios"]["chop_squeeze_breakout_4h"]
         assert p_short["pnl_usd"] > 1.10
         assert p_short["taker_shadow_equity_usd"] < p_short["equity_usd"]
-        assert len(MAJOR_STRATEGY_META) == 5
+        assert len(MAJOR_STRATEGY_META) == 6
         assert snap2["combined"]["cap_for_15_usd"] > 0
         assert snap2["combined"]["cap_for_20_usd"] > snap2["combined"]["cap_for_15_usd"]
     finally:
@@ -69,7 +69,7 @@ def test_major_engine_reset_clears_state(tmp_path: Path) -> None:
         eng.reset_arena()
         assert len(eng._open_positions("donch_turtle_4h_bull")) == 0
         snap = eng.get_snapshot()
-        assert snap["combined"]["equity_usd"] == 500.0
+        assert snap["combined"]["equity_usd"] == 600.0
     finally:
         eng._conn.close()
 
