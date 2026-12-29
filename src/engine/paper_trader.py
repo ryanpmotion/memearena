@@ -13,6 +13,7 @@ from src.market.live_data import LiveMarketClient
 from src.models import RugCheckReport, StrategySignal
 from src.risk.guardrails import RiskGuardrails, dex_swap_fee_bps
 from src.strategies.arena_v8_strategies import (
+    CrashBounce1hStrategy,
     DonchKc4hStrategy,
     NfiBull1hStrategy,
     RsiSwing4hStrategy,
@@ -20,8 +21,8 @@ from src.strategies.arena_v8_strategies import (
 from src.strategies.cex_ohlcv_feed import SharedCexOhlcvFeed
 from src.strategies.smart_money import SmartMoneyStrategy
 
-STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "smart_money")
-SWING_STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h")
+STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h", "smart_money")
+SWING_STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h")
 CHAMPION_CEX_STRATEGIES = frozenset(SWING_STRATEGIES)
 
 
@@ -37,6 +38,7 @@ class PaperTradingEngine:
         self.rival_strategy = DonchKc4hStrategy(self.cex_feed)
         self.breakout_strategy = RsiSwing4hStrategy(self.cex_feed)
         self.pullback_strategy = NfiBull1hStrategy(self.cex_feed)
+        self.crash_strategy = CrashBounce1hStrategy(self.cex_feed)
         self.smart_strategy = SmartMoneyStrategy(
             self.market,
             wallets_path=config.wallets_path,
@@ -615,7 +617,12 @@ class PaperTradingEngine:
                 exit_reason = ""
                 if is_swing:
                     sl_thresh = -0.10 if pos["strategy"] == "nfi_bull_1h" else -0.12
-                    max_h_min = 2880 if pos["strategy"] == "nfi_bull_1h" else (5760 if pos["strategy"] == "rsi_swing_4h" else 14400)
+                    max_h_min = (
+                        2160 if pos["strategy"] == "crash_bounce_1h"
+                        else 2880 if pos["strategy"] == "nfi_bull_1h"
+                        else 5760 if pos["strategy"] == "rsi_swing_4h"
+                        else 14400
+                    )
                     if pnl_pct <= sl_thresh:
                         exit_reason = f"STOP_LOSS ({pnl_pct*100:.1f}%)"
                     elif pos["strategy"] == "donch_kc_4h" and peak_pnl_pct >= 0.12 and drawdown_from_peak >= 0.08:
@@ -627,6 +634,7 @@ class PaperTradingEngine:
                             "donch_kc_4h": "DONCH_EXIT",
                             "rsi_swing_4h": "RSI_4H_EXIT",
                             "nfi_bull_1h": "NFI_EXIT",
+                            "crash_bounce_1h": "CRASH_BOUNCE_EXIT",
                         }
                         exit_reason = f"{tag_map.get(pos['strategy'], 'SWING_EXIT')} ({pnl_pct*100:+.1f}%)"
                     elif age_min >= max_h_min:
@@ -800,21 +808,24 @@ class PaperTradingEngine:
                 smart_task = self.smart_strategy.scan()
                 breakout_task = self.breakout_strategy.scan()
                 pullback_task = self.pullback_strategy.scan()
+                crash_task = self.crash_strategy.scan()
                 (
                     (rival_signals, inj_alerts),
                     (smart_signals, _wallet_evts),
                     (breakout_signals, sqz_alerts),
                     (pullback_signals, pb_alerts),
+                    (crash_signals, cb_alerts),
                 ) = await asyncio.gather(
-                    social_task, smart_task, breakout_task, pullback_task
+                    social_task, smart_task, breakout_task, pullback_task, crash_task
                 )
-                all_inj_alerts = inj_alerts + sqz_alerts + pb_alerts
+                all_inj_alerts = inj_alerts + sqz_alerts + pb_alerts + cb_alerts
 
                 smart_sell_mints = {s.mint for s in smart_signals if s.side == "SELL"}
                 signal_exit_mints = {
                     "donch_kc_4h": {s.mint for s in rival_signals if s.side == "SELL"},
                     "rsi_swing_4h": {s.mint for s in breakout_signals if s.side == "SELL"},
                     "nfi_bull_1h": {s.mint for s in pullback_signals if s.side == "SELL"},
+                    "crash_bounce_1h": {s.mint for s in crash_signals if s.side == "SELL"},
                 }
                 await self._mark_to_market_and_exits(smart_sell_mints, signal_exit_mints)
 
@@ -837,6 +848,9 @@ class PaperTradingEngine:
                     for sig in pullback_signals:
                         if sig.side == "BUY":
                             await self._process_buy_signal(sig)
+                    for sig in crash_signals:
+                        if sig.side == "BUY":
+                            await self._process_buy_signal(sig)
 
                 # Save equity snapshots for all strategies
                 now = time.time()
@@ -857,6 +871,7 @@ class PaperTradingEngine:
                     "donch_kc_4h_signals": len([s for s in rival_signals if s.side == "BUY"]),
                     "rsi_swing_4h_signals": len([s for s in breakout_signals if s.side == "BUY"]),
                     "nfi_bull_1h_signals": len([s for s in pullback_signals if s.side == "BUY"]),
+                    "crash_bounce_1h_signals": len([s for s in crash_signals if s.side == "BUY"]),
                     "smart_signals": len(smart_signals),
                     "macro_regime_v8": self.cex_feed.sol_regime,
                     "duration_ms": self.last_cycle_duration_ms,
@@ -1061,6 +1076,7 @@ class PaperTradingEngine:
                 **self.rival_strategy.health,
                 **self.breakout_strategy.health,
                 **self.pullback_strategy.health,
+                **self.crash_strategy.health,
                 **self.smart_strategy.health,
             },
             "strategies": strategies_out,

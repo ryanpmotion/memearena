@@ -198,3 +198,30 @@ class NfiBull1hStrategy(_BaseChampionStrategy):
         )
         conf = 0.82
         return buy, sell, conf, reason, {"rsi": round(ind["rsi14"][i], 1), "willr": round(ind["willr14"][i], 1)}
+
+
+class CrashBounce1hStrategy(_BaseChampionStrategy):
+    """Lab v10 #1 Champion: ALL-regime 1h Capitulation Hammer (PF 2.42, Ex2PF 2.24, WR 65.2%)."""
+
+    NAME = "crash_bounce_1h"
+    TIMEFRAME = "1h"
+
+    def _evaluate(
+        self, bs: list[Bar], ind: dict[str, list[float]], i: int, regime: str
+    ) -> tuple[bool, bool, float, str, dict[str, Any]]:
+        vol_sma = max(ind["vol_sma20"][i], 1e-9)
+        vol_ratio = bs[i].v / vol_sma
+        buy = (
+            ind["rsi14"][i] < 28.0
+            and bs[i].c < ind["bb_lo"][i]
+            and bs[i].c > bs[i].o
+            and vol_ratio > 1.3
+        )
+        sell = (ind["rsi14"][i] >= 55.0) or (bs[i].c >= ind["bb_mid"][i])
+        reason = (
+            f"1h Crash Bounce | {regime} | RSI={ind['rsi14'][i]:.1f} | Vol={vol_ratio:.2f}x"
+            if buy
+            else f"CrashBounce exit | RSI={ind['rsi14'][i]:.1f} | >=BBmid={bs[i].c >= ind['bb_mid'][i]}"
+        )
+        conf = min(0.95, max(0.60, 0.60 + max(0.0, 28.0 - ind["rsi14"][i]) / 30.0))
+        return buy, sell, conf, reason, {"rsi": round(ind["rsi14"][i], 1), "vol_ratio": round(vol_ratio, 2)}
