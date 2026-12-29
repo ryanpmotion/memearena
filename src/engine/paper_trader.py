@@ -20,10 +20,11 @@ from src.strategies.arena_v8_strategies import (
 )
 from src.strategies.cex_ohlcv_feed import SharedCexOhlcvFeed
 from src.strategies.hyperliquid_feed import HyperliquidFeed
+from src.strategies.scalp_5m_lab import Scalp5mLabStrategy
 from src.strategies.smart_money import SmartMoneyStrategy
 
-STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h", "smart_money")
-SWING_STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h")
+STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h", "scalp_5m_lab", "smart_money")
+SWING_STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h", "scalp_5m_lab")
 CHAMPION_CEX_STRATEGIES = frozenset(SWING_STRATEGIES)
 
 
@@ -41,6 +42,7 @@ class PaperTradingEngine:
         self.breakout_strategy = RsiSwing4hStrategy(self.cex_feed)
         self.pullback_strategy = NfiBull1hStrategy(self.cex_feed)
         self.crash_strategy = CrashBounce1hStrategy(self.cex_feed)
+        self.scalp_strategy = Scalp5mLabStrategy(self.cex_feed)
         self.smart_strategy = SmartMoneyStrategy(
             self.market,
             wallets_path=config.wallets_path,
@@ -618,29 +620,37 @@ class PaperTradingEngine:
                 is_swing = pos["strategy"] in SWING_STRATEGIES
                 exit_reason = ""
                 if is_swing:
-                    sl_thresh = -0.10 if pos["strategy"] == "nfi_bull_1h" else -0.12
-                    max_h_min = (
-                        2160 if pos["strategy"] == "crash_bounce_1h"
-                        else 2880 if pos["strategy"] == "nfi_bull_1h"
-                        else 5760 if pos["strategy"] == "rsi_swing_4h"
-                        else 14400
-                    )
-                    if pnl_pct <= sl_thresh:
-                        exit_reason = f"STOP_LOSS ({pnl_pct*100:.1f}%)"
-                    elif pos["strategy"] == "donch_kc_4h" and peak_pnl_pct >= 0.12 and drawdown_from_peak >= 0.08:
-                        exit_reason = f"CHANDELIER_TRAIL (peak +{peak_pnl_pct*100:.1f}%, {pnl_pct*100:+.1f}%)"
-                    elif pos["strategy"] == "nfi_bull_1h" and peak_pnl_pct >= 0.04 and drawdown_from_peak >= 0.03:
-                        exit_reason = f"NFI_TRAIL (peak +{peak_pnl_pct*100:.1f}%, {pnl_pct*100:+.1f}%)"
-                    elif pos["mint"] in signal_exit_mints.get(pos["strategy"], set()):
-                        tag_map = {
-                            "donch_kc_4h": "DONCH_EXIT",
-                            "rsi_swing_4h": "RSI_4H_EXIT",
-                            "nfi_bull_1h": "NFI_EXIT",
-                            "crash_bounce_1h": "CRASH_BOUNCE_EXIT",
-                        }
-                        exit_reason = f"{tag_map.get(pos['strategy'], 'SWING_EXIT')} ({pnl_pct*100:+.1f}%)"
-                    elif age_min >= max_h_min:
-                        exit_reason = f"TIME_STOP ({age_min/60.0:.1f}h held, {pnl_pct*100:+.1f}%)"
+                    if pos["strategy"] == "scalp_5m_lab":
+                        if pnl_pct <= -0.010:
+                            exit_reason = f"SCALP_SL ({pnl_pct*100:.2f}%)"
+                        elif pnl_pct >= 0.012:
+                            exit_reason = f"SCALP_TP ({pnl_pct*100:+.2f}%)"
+                        elif age_min >= 60.0:
+                            exit_reason = f"SCALP_TIME_60M ({pnl_pct*100:+.2f}%)"
+                    else:
+                        sl_thresh = -0.10 if pos["strategy"] == "nfi_bull_1h" else -0.12
+                        max_h_min = (
+                            2160 if pos["strategy"] == "crash_bounce_1h"
+                            else 2880 if pos["strategy"] == "nfi_bull_1h"
+                            else 5760 if pos["strategy"] == "rsi_swing_4h"
+                            else 14400
+                        )
+                        if pnl_pct <= sl_thresh:
+                            exit_reason = f"STOP_LOSS ({pnl_pct*100:.1f}%)"
+                        elif pos["strategy"] == "donch_kc_4h" and peak_pnl_pct >= 0.12 and drawdown_from_peak >= 0.08:
+                            exit_reason = f"CHANDELIER_TRAIL (peak +{peak_pnl_pct*100:.1f}%, {pnl_pct*100:+.1f}%)"
+                        elif pos["strategy"] == "nfi_bull_1h" and peak_pnl_pct >= 0.04 and drawdown_from_peak >= 0.03:
+                            exit_reason = f"NFI_TRAIL (peak +{peak_pnl_pct*100:.1f}%, {pnl_pct*100:+.1f}%)"
+                        elif pos["mint"] in signal_exit_mints.get(pos["strategy"], set()):
+                            tag_map = {
+                                "donch_kc_4h": "DONCH_EXIT",
+                                "rsi_swing_4h": "RSI_4H_EXIT",
+                                "nfi_bull_1h": "NFI_EXIT",
+                                "crash_bounce_1h": "CRASH_BOUNCE_EXIT",
+                            }
+                            exit_reason = f"{tag_map.get(pos['strategy'], 'SWING_EXIT')} ({pnl_pct*100:+.1f}%)"
+                        elif age_min >= max_h_min:
+                            exit_reason = f"TIME_STOP ({age_min/60.0:.1f}h held, {pnl_pct*100:+.1f}%)"
                 elif pnl_pct <= -rc.stop_loss_pct:
                     exit_reason = f"STOP_LOSS ({pnl_pct*100:.1f}%)"
                 elif breakeven_locked and pnl_pct <= rc.breakeven_buffer_pct:
@@ -818,16 +828,18 @@ class PaperTradingEngine:
                 breakout_task = self.breakout_strategy.scan()
                 pullback_task = self.pullback_strategy.scan()
                 crash_task = self.crash_strategy.scan()
+                scalp_task = self.scalp_strategy.scan()
                 (
                     (rival_signals, inj_alerts),
                     (smart_signals, _wallet_evts),
                     (breakout_signals, sqz_alerts),
                     (pullback_signals, pb_alerts),
                     (crash_signals, cb_alerts),
+                    (scalp_signals, sc_alerts),
                 ) = await asyncio.gather(
-                    social_task, smart_task, breakout_task, pullback_task, crash_task
+                    social_task, smart_task, breakout_task, pullback_task, crash_task, scalp_task
                 )
-                all_inj_alerts = inj_alerts + sqz_alerts + pb_alerts + cb_alerts
+                all_inj_alerts = inj_alerts + sqz_alerts + pb_alerts + cb_alerts + sc_alerts
 
                 smart_sell_mints = {s.mint for s in smart_signals if s.side == "SELL"}
                 signal_exit_mints = {
@@ -858,6 +870,9 @@ class PaperTradingEngine:
                         if sig.side == "BUY":
                             await self._process_buy_signal(sig)
                     for sig in crash_signals:
+                        if sig.side == "BUY":
+                            await self._process_buy_signal(sig)
+                    for sig in scalp_signals:
                         if sig.side == "BUY":
                             await self._process_buy_signal(sig)
 
@@ -1087,6 +1102,7 @@ class PaperTradingEngine:
                 **self.breakout_strategy.health,
                 **self.pullback_strategy.health,
                 **self.crash_strategy.health,
+                **self.scalp_strategy.health,
                 **self.smart_strategy.health,
             },
             "strategies": strategies_out,

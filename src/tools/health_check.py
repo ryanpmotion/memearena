@@ -196,8 +196,8 @@ def analyze(
 
     # 2. Feed health checks (rugcheck is on-demand per candidate; Arena v8 uses zero-429 cex_ohlcv_feed)
     if "cex_ohlcv_feed" in feeds:
-        expected_ok_feeds = ("dexscreener", "rugcheck", "cex_ohlcv_feed", "hyperliquid_oi_funding", "donch_kc_4h_scan", "rsi_swing_4h_scan", "nfi_bull_1h_scan", "crash_bounce_1h_scan", "helius")
-        periodic_feeds = {"dexscreener", "donch_kc_4h_scan", "rsi_swing_4h_scan", "nfi_bull_1h_scan", "crash_bounce_1h_scan"}
+        expected_ok_feeds = ("dexscreener", "rugcheck", "cex_ohlcv_feed", "hyperliquid_oi_funding", "donch_kc_4h_scan", "rsi_swing_4h_scan", "nfi_bull_1h_scan", "crash_bounce_1h_scan", "scalp_5m_lab_scan", "helius")
+        periodic_feeds = {"dexscreener", "donch_kc_4h_scan", "rsi_swing_4h_scan", "nfi_bull_1h_scan", "crash_bounce_1h_scan", "scalp_5m_lab_scan"}
     else:
         expected_ok_feeds = ("dexscreener", "rugcheck", "geckoterminal_1h", "rsi_swing_scan", "bb_reclaim_scan", "pb_reclaim_scan", "helius")
         periodic_feeds = {"dexscreener", "rsi_swing_scan", "bb_reclaim_scan", "pb_reclaim_scan", "helius"}
@@ -260,7 +260,7 @@ def analyze(
             add("WARN", sname, f"{sname} is PAUSED", "Strategy will not open new positions.")
 
         # Not moving / not trading detection (4h/1h regime-gated swing strategies intentionally wait in CHOP/BEAR)
-        is_1h_swing = sname in ("rsi_swing", "bb_reclaim", "pb_reclaim", "donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h")
+        is_1h_swing = sname in ("rsi_swing", "bb_reclaim", "pb_reclaim", "donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h", "scalp_5m_lab")
         min_cycles = 400 if sname in ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h") else (200 if is_1h_swing else 25)
         if closed == 0 and open_cnt == 0 and cycle_count >= min_cycles:
             sev = "WARN" if (blocked_cnt > 0 or regime_name == "RISK_OFF" or is_1h_swing) else "CRITICAL"

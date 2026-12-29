@@ -127,17 +127,19 @@
     <div class="card" id="card-rsi_swing_4h" style="border-top:3px solid #f59e0b;"></div>
     <div class="card" id="card-nfi_bull_1h" style="border-top:3px solid #22c55e;"></div>
     <div class="card" id="card-crash_bounce_1h" style="border-top:3px solid #f43f5e;"></div>
+    <div class="card" id="card-scalp_5m_lab" style="border-top:3px solid #14b8a6;"></div>
     <div class="card smart" id="card-smart_money"></div>
   </div>
 
   <div class="card" style="margin-bottom:14px;">
     <div class="card-head">
-      <div class="card-title">Head-to-Head Equity Curve (Arena v10 — 208d Proven Champions)</div>
+      <div class="card-title">Head-to-Head Equity Curve (Arena v10 + 5m Scalp Lab)</div>
       <div class="sub">
         <span style="color:#38bdf8">● 4h Donch/KC (BULL)</span> &nbsp;&nbsp;
         <span style="color:#f59e0b">● 4h RSI Swing</span> &nbsp;&nbsp;
         <span style="color:#22c55e">● 1h NFI Dip (BULL)</span> &nbsp;&nbsp;
         <span style="color:#f43f5e">● 1h Crash Bounce (ALL)</span> &nbsp;&nbsp;
+        <span style="color:#14b8a6">● 5m Scalp Lab</span> &nbsp;&nbsp;
         <span style="color:#a78bfa">● Smart-Money Tracker</span>
       </div>
     </div>
@@ -251,6 +253,7 @@ function strategyTag(name) {
     rsi_swing_4h: { cls: "inj", label: "RSI4H" },
     nfi_bull_1h: { cls: "buy", label: "NFI1H" },
     crash_bounce_1h: { cls: "sell", label: "CRASH1H" },
+    scalp_5m_lab: { cls: "buy", label: "SCALP5M" },
     smart_money: { cls: "smart", label: "SMART" },
   };
   const info = map[name] || { cls: "smart", label: String(name || "?").slice(0, 7).toUpperCase() };
@@ -291,7 +294,7 @@ function renderStrategyCard(id, title, s, isLead) {
   `;
 }
 
-function renderChart(rsiCurve, bbCurve, pbCurve, cbCurve, smartCurve) {
+function renderChart(rsiCurve, bbCurve, pbCurve, cbCurve, scCurve, smartCurve) {
   const svg = document.getElementById("equityChart");
   const W = 900, H = 220, P = 34;
   const series = [
@@ -299,6 +302,7 @@ function renderChart(rsiCurve, bbCurve, pbCurve, cbCurve, smartCurve) {
     { data: bbCurve || [], color: "#f59e0b" },
     { data: pbCurve || [], color: "#22c55e" },
     { data: cbCurve || [], color: "#f43f5e" },
+    { data: scCurve || [], color: "#14b8a6" },
     { data: smartCurve || [], color: "#a78bfa" },
   ];
   const allVals = [
@@ -351,18 +355,21 @@ function render(state) {
   const r4 = state.strategies.rsi_swing_4h;
   const n1 = state.strategies.nfi_bull_1h;
   const cb = state.strategies.crash_bounce_1h;
+  const sc = state.strategies.scalp_5m_lab;
   const sw = state.strategies.smart_money;
-  const maxEq = Math.max(d4 ? d4.equity_usd : 0, r4 ? r4.equity_usd : 0, n1 ? n1.equity_usd : 0, cb ? cb.equity_usd : 0, sw ? sw.equity_usd : 0);
+  const maxEq = Math.max(d4 ? d4.equity_usd : 0, r4 ? r4.equity_usd : 0, n1 ? n1.equity_usd : 0, cb ? cb.equity_usd : 0, sc ? sc.equity_usd : 0, sw ? sw.equity_usd : 0);
   if (d4) renderStrategyCard("donch_kc_4h", "4h Donch/KC Breakout (BULL)", d4, d4.equity_usd === maxEq && maxEq > 0);
   if (r4) renderStrategyCard("rsi_swing_4h", "4h RSI Oversold Swing", r4, r4.equity_usd === maxEq && maxEq > 0);
   if (n1) renderStrategyCard("nfi_bull_1h", "1h NFI Dip Reclaim (BULL)", n1, n1.equity_usd === maxEq && maxEq > 0);
   if (cb) renderStrategyCard("crash_bounce_1h", "1h Crash Bounce (ALL)", cb, cb.equity_usd === maxEq && maxEq > 0);
+  if (sc) renderStrategyCard("scalp_5m_lab", "5m Scalp Lab (Fast Test)", sc, sc.equity_usd === maxEq && maxEq > 0);
   if (sw) renderStrategyCard("smart_money", "Smart-Money Tracker", sw, sw.equity_usd === maxEq && maxEq > 0);
   renderChart(
     (d4 && d4.equity_curve) || [],
     (r4 && r4.equity_curve) || [],
     (n1 && n1.equity_curve) || [],
     (cb && cb.equity_curve) || [],
+    (sc && sc.equity_curve) || [],
     (sw && sw.equity_curve) || []
   );
 
