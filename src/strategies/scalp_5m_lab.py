@@ -22,6 +22,10 @@ from src.strategies.cex_ohlcv_feed import HEADERS, SharedCexOhlcvFeed
 
 class Scalp5mLabStrategy:
     NAME = "scalp_5m_lab"
+    TIER1_SYMBOLS = frozenset({
+        "BTC", "ETH", "SOL", "XRP", "DOGE", "PEPE", "SUI",
+        "ADA", "LTC", "LINK", "TRX", "UNI", "NEAR", "BONK", "WIF",
+    })
 
     def __init__(self, cex_feed: SharedCexOhlcvFeed, cache_ttl_sec: float = 120.0, max_symbols: int = 40) -> None:
         self.cex_feed = cex_feed
@@ -98,6 +102,11 @@ class Scalp5mLabStrategy:
                 continue
             prev_c = bs[i - 1].c if i > 0 else b.c
             chg_5m = ((b.c - prev_c) / prev_c * 100.0) if prev_c > 0 else 0.0
+            if sym in self.TIER1_SYMBOLS:
+                est_liq_usd = min(5_000_000.0, max(200_000.0, b.v * 0.5))
+            else:
+                # Mid-cap alts get tighter effective liquidity so slippage reflects real spreads (kept >= $50k guardrail floor).
+                est_liq_usd = min(2_000_000.0, max(60_000.0, b.v * 0.25))
             mkt = TokenMarketData(
                 mint=f"CEX:{sym}",
                 symbol=sym,
@@ -105,7 +114,7 @@ class Scalp5mLabStrategy:
                 pair_address=f"CEX:{sym}",
                 dex_id="jupiter",
                 price_usd=b.c,
-                liquidity_usd=5_000_000.0,
+                liquidity_usd=round(est_liq_usd, 2),
                 volume_5m_usd=max(b.v, 50_000.0),
                 volume_1h_usd=max(b.v * 12.0, 250_000.0),
                 buys_5m=50,

@@ -5,6 +5,9 @@ __pycache__/
 data/paper_trading.db
 data/major_arena.db
 data/major_ohlcv_history/
+data/ohlcv_cache/
+data/ohlcv_1h_history/
+data/ohlcv_1h_cache.json
 data/health_history.jsonl
 data/health_report_latest.md
 .pytest_cache/

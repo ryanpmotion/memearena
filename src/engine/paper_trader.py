@@ -998,7 +998,8 @@ class PaperTradingEngine:
                         max_dd = max(max_dd, (peak - eq) / peak * 100.0)
 
                 blocked_cnt = conn.execute(
-                    "SELECT COUNT(*) AS c FROM blocked_events WHERE strategy=?", (strat,)
+                    "SELECT COUNT(*) AS c FROM blocked_events WHERE strategy=? AND reason NOT LIKE 'BLOCKED_MAX_POSITIONS%'",
+                    (strat,),
                 ).fetchone()["c"]
                 inj_cnt = conn.execute(
                     "SELECT COUNT(*) AS c FROM blocked_events WHERE strategy=? AND is_injection=1",

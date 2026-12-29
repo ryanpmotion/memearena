@@ -26,8 +26,8 @@
       "address": "A3ZcnXcCnLDWsCgxMDryqFPLCP6dpMGEs5eaHHwjm6Sg",
       "label": "GOAT Swing #4",
       "weight": 1.3,
-      "enabled": true,
-      "notes": "Live-mined & 25-TX Helius vetted from $GOAT (Raydium): active 15m ago, 8.16h span, 6 tokens, 7B/11S, min flip 3,360s (56m), median hold 81.4m."
+      "enabled": false,
+      "notes": "Disabled in 2026-12-29 live health audit: 2 quick flips (7JA5eZdC... 565s, Dz9mQ9Nz... 43s)."
     },
     {
       "address": "H4De3GUHEeZFrxjgUupqnvUExXPRA3RbR9tqomjYprd9",
