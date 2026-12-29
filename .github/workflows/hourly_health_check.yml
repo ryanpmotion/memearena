@@ -62,11 +62,7 @@ jobs:
 
           rc = int(os.environ.get("CHECK_RC", "0"))
           new_cnt = int(os.environ.get("NEW_FINDINGS", "0"))
-          hour_utc = datetime.datetime.now(datetime.timezone.utc).hour
-          # Alert immediately on CRITICAL or NEW/escalated findings, plus a daily 13:00 UTC (~8 AM ET) heartbeat
-          if rc < 2 and new_cnt == 0 and hour_utc != 13:
-              raise SystemExit(0)
-
+          # Send every hourly check-in to Discord (0 LLM tokens)
           report_path = Path("data/health_report_latest.md")
           body = report_path.read_text(encoding="utf-8") if report_path.exists() else f"Health check exited with code {rc}."
           if len(body) > 1900:
