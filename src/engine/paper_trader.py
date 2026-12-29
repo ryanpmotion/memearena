@@ -702,6 +702,9 @@ class PaperTradingEngine:
             # Don't re-log ALREADY_OPEN spam every 35s cycle for tokens we already hold
             if any(pos["mint"] == signal.mint for pos in p_check["positions"]):
                 return
+            # Don't spam BLOCKED_MAX_POSITIONS or RugCheck when all strategy slots are already full
+            if len(p_check["positions"]) >= self.cfg.risk.max_open_positions:
+                return
             # Portfolio-level duplicate-mint cap across strategies to avoid 2x-3x correlated exposure
             holders = conn.execute(
                 "SELECT COUNT(DISTINCT strategy) AS cnt FROM positions WHERE mint=?",

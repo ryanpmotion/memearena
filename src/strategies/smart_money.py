@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,13 @@ import httpx
 
 from src.market.live_data import LiveMarketClient, USER_AGENT
 from src.models import StrategySignal, TokenMarketData
+
+PUBLIC_SOLANA_RPC_URL = "https://api.mainnet-beta.solana.com"
+
+
+def _redact_secrets(text: str) -> str:
+    """Strip API keys/tokens from URLs or exception messages before exposing in /api/state."""
+    return re.sub(r"(api[-_]?key=)[^&\s'\"]+", r"\1***", text, flags=re.IGNORECASE)
 
 WSOL_MINT = "So11111111111111111111111111111111111111112"
 STABLE_MINTS = {
@@ -150,14 +158,20 @@ class SmartMoneyStrategy:
                         )
         except Exception as exc:
             self.health["helius"]["status"] = "degraded"
-            self.health["helius"]["error"] = str(exc)[:140]
+            self.health["helius"]["error"] = _redact_secrets(str(exc))[:140]
         return events
 
-    async def _poll_wallet_public_rpc(self, address: str, label: str) -> list[dict[str, Any]]:
+    async def _poll_wallet_public_rpc(
+        self, address: str, label: str, *, force_public: bool = False
+    ) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
+        rpc_url = self.solana_rpc_url
+        if force_public and "helius" in rpc_url.lower():
+            rpc_url = PUBLIC_SOLANA_RPC_URL
+        self.health["solana_rpc"]["mode"] = "public_rpc_fallback" if force_public else "public_rpc"
         try:
             r = await self._client.post(
-                self.solana_rpc_url,
+                rpc_url,
                 json={
                     "jsonrpc": "2.0",
                     "id": 1,
@@ -181,7 +195,7 @@ class SmartMoneyStrategy:
                 self._seen_signatures.add(sig)
 
                 tx_res = await self._client.post(
-                    self.solana_rpc_url,
+                    rpc_url,
                     json={
                         "jsonrpc": "2.0",
                         "id": 2,
@@ -229,7 +243,7 @@ class SmartMoneyStrategy:
                     )
         except Exception as exc:
             self.health["solana_rpc"]["status"] = "degraded"
-            self.health["solana_rpc"]["error"] = str(exc)[:140]
+            self.health["solana_rpc"]["error"] = _redact_secrets(str(exc))[:140]
         return events
 
     async def scan(self) -> tuple[list[StrategySignal], list[dict[str, Any]]]:
@@ -260,7 +274,7 @@ class SmartMoneyStrategy:
                         use_helius = False
                         use_rpc_fallback = self._helius_consecutive_429 >= 2
                 elif (not self.helius_api_key) or use_rpc_fallback:
-                    evts = await self._poll_wallet_public_rpc(addr, label)
+                    evts = await self._poll_wallet_public_rpc(addr, label, force_public=use_rpc_fallback)
                 else:
                     break
                 wallet_events.extend(evts)

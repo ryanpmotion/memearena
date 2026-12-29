@@ -278,7 +278,7 @@ def analyze(
                 f"Strategy is not trading.{reason_hint}",
             )
 
-        if prev is not None:
+        if prev is not None and not is_1h_swing:
             ps = (prev.get("strategies") or {}).get(sname) or {}
             prev_closed = int(ps.get("closed_trades") or 0)
             prev_open = int(ps.get("open_positions") or 0)
