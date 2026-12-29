@@ -55,6 +55,8 @@ class SmartMoneyStrategy:
             headers={"User-Agent": USER_AGENT, "Content-Type": "application/json"},
         )
         self._seen_signatures: set[str] = set()
+        self._last_sig_by_wallet: dict[str, str] = {}
+        self._recent_buys_2h: dict[str, dict[str, tuple[str, float]]] = {}
         self._wm_history: dict[tuple[str, str], list[tuple[str, float]]] = {}
         self._wallet_flipped_mints: dict[str, set[str]] = {}
         self._muted_wallets: set[str] = set()
@@ -90,6 +92,40 @@ class SmartMoneyStrategy:
             "wallets": wallets,
         }
         self.wallets_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    async def _has_new_signature(self, address: str) -> bool:
+        """1-credit RPC pre-check before burning 100 credits on Helius Enhanced TX."""
+        rpc_url = (
+            f"https://mainnet.helius-rpc.com/?api-key={self.helius_api_key}"
+            if self.helius_api_key
+            else self.solana_rpc_url
+        )
+        try:
+            r = await self._client.post(
+                rpc_url,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "getSignaturesForAddress",
+                    "params": [address, {"limit": 1}],
+                },
+            )
+            if r.status_code == 429:
+                return False
+            if r.status_code != 200:
+                return True  # fail-open to normal poll path
+            res = (r.json() or {}).get("result") or []
+            if not res:
+                return False
+            latest_sig = str(res[0].get("signature") or "")
+            if not latest_sig:
+                return False
+            if self._last_sig_by_wallet.get(address) == latest_sig:
+                return False
+            self._last_sig_by_wallet[address] = latest_sig
+            return True
+        except Exception:
+            return True
 
     async def _poll_wallet_helius(self, address: str, label: str) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -263,12 +299,15 @@ class SmartMoneyStrategy:
             self._last_wallet_poll_ts = now
             use_helius = bool(self.helius_api_key) and (now >= self._helius_backoff_until)
             use_rpc_fallback = bool(self.helius_api_key) and (not use_helius) and (self._helius_consecutive_429 >= 2)
-            for w in wallets[:4]:
+            for w in wallets[:8]:
                 addr = str(w["address"]).strip()
                 if addr in self._muted_wallets:
                     continue
                 label = str(w.get("label") or addr[:6])
                 if use_helius:
+                    # Save ~90% of Helius Enhanced TX credits: only decode if 1-credit RPC sees a new signature
+                    if not await self._has_new_signature(addr):
+                        continue
                     evts = await self._poll_wallet_helius(addr, label)
                     if time.time() < self._helius_backoff_until:
                         use_helius = False
@@ -317,14 +356,24 @@ class SmartMoneyStrategy:
                 if (ev["wallet"], ev["mint"]) not in arb_pairs and ev["wallet"] not in self._muted_wallets
             ]
 
-        # Track convergence (how many distinct smart wallets bought each mint)
+        # Track convergence across a 2-hour rolling window (not just a single 3m batch!)
+        conv_window_sec = 7200.0
+        conv_cutoff = now - conv_window_sec
         buys_by_mint: dict[str, list[dict[str, Any]]] = {}
         sells_by_mint: dict[str, list[dict[str, Any]]] = {}
         for ev in wallet_events:
             if ev["side"] == "BUY":
                 buys_by_mint.setdefault(ev["mint"], []).append(ev)
+                self._recent_buys_2h.setdefault(ev["mint"], {})[ev["wallet"]] = (ev["label"], float(ev.get("timestamp") or now))
             else:
                 sells_by_mint.setdefault(ev["mint"], []).append(ev)
+        # Prune stale 2h convergence entries
+        for m_key in list(self._recent_buys_2h.keys()):
+            fresh = {w: v for w, v in self._recent_buys_2h[m_key].items() if v[1] >= conv_cutoff}
+            if fresh:
+                self._recent_buys_2h[m_key] = fresh
+            else:
+                del self._recent_buys_2h[m_key]
 
         # Also pull active DexScreener Solana boosted/profiled pools to score on-chain
         # accumulation behavior (distinct high buy/sell ratio + sustained 1h/5m volume)
@@ -357,11 +406,15 @@ class SmartMoneyStrategy:
                 total_usd = sum(float(e.get("amount") or 0.0) for e in evts) * mkt.price_usd
                 if total_usd < 25.0:
                     continue
+            # Anti-chase / exit-liquidity guard: don't copy-buy into an already-pumped candle
+            if mkt.price_change_1h_pct > 15.0 or mkt.price_change_5m_pct > 8.0:
+                continue
             if mint in desc_map and not mkt.description:
                 mkt.description = desc_map[mint]
-            unique_wallets = len({e["wallet"] for e in evts})
-            conf = min(0.98, 0.72 + 0.12 * unique_wallets)
-            labels = ", ".join(sorted({e["label"] for e in evts}))
+            conv_map = self._recent_buys_2h.get(mint) or {}
+            unique_wallets = max(len({e["wallet"] for e in evts}), len(conv_map))
+            conf = min(0.98, (0.90 if unique_wallets >= 2 else 0.68) + 0.04 * max(0, unique_wallets - 2))
+            labels = ", ".join(sorted({v[0] for v in conv_map.values()} | {e["label"] for e in evts}))
             signals.append(
                 StrategySignal(
                     strategy=self.NAME,
@@ -371,7 +424,7 @@ class SmartMoneyStrategy:
                     side="BUY",
                     confidence=round(conf, 3),
                     source=evts[0]["source"],
-                    reason=f"Smart wallet BUY ({unique_wallets} wallet(s): {labels})",
+                    reason=f"Smart wallet BUY ({unique_wallets} wallet(s) in 2h: {labels})",
                     market=mkt,
                     timestamp=now,
                     metadata={"wallet_convergence": unique_wallets, "wallet_labels": labels},

@@ -24,37 +24,23 @@ STABLES = {
 }
 
 
-async def mine_wallets(min_liquidity: float = 50_000.0, max_wallets: int = 8) -> list[dict[str, Any]]:
+async def mine_wallets(min_liquidity: float = 100_000.0, max_wallets: int = 8) -> list[dict[str, Any]]:
     if not HELIUS_API_KEY:
         raise RuntimeError("HELIUS_API_KEY is required in .env to mine live Solana wallets")
 
     async with httpx.AsyncClient(timeout=14.0) as c:
-        # 1. Grab real liquid, active Solana meme pools from DexScreener boosts + search
-        boosts_r = await c.get("https://api.dexscreener.com/token-boosts/top/v1")
-        mints = [
-            str(x.get("tokenAddress"))
-            for x in (boosts_r.json() if boosts_r.status_code == 200 else [])
-            if str(x.get("chainId", "")).lower() == "solana" and x.get("tokenAddress")
-        ][:20]
-
+        # 1. Prefer organic high-liquidity Raydium/Orca/Meteora pools (NOT paid promo boosts!)
+        # Boosted tokens attract exit-liquidity manipulators and flip bots.
         pairs: list[dict[str, Any]] = []
-        if mints:
-            tok_r = await c.get(f"https://api.dexscreener.com/latest/dex/tokens/{','.join(mints)}")
-            if tok_r.status_code == 200:
-                pairs = [
-                    p
-                    for p in (tok_r.json().get("pairs") or [])
-                    if str(p.get("chainId", "")).lower() == "solana"
-                    and float((p.get("liquidity") or {}).get("usd") or 0.0) >= min_liquidity
-                ]
-
-        if len(pairs) < 4:
-            sr = await c.get("https://api.dexscreener.com/latest/dex/search", params={"q": "solana meme"})
+        allowed_dex = {"raydium", "orca", "meteora"}
+        for q in ("SOL", "raydium", "orca", "meteora"):
+            sr = await c.get("https://api.dexscreener.com/latest/dex/search", params={"q": q})
             if sr.status_code == 200:
                 pairs.extend(
                     p
                     for p in (sr.json().get("pairs") or [])
                     if str(p.get("chainId", "")).lower() == "solana"
+                    and str(p.get("dexId", "")).lower() in allowed_dex
                     and float((p.get("liquidity") or {}).get("usd") or 0.0) >= min_liquidity
                 )
 
@@ -117,10 +103,13 @@ async def mine_wallets(min_liquidity: float = 50_000.0, max_wallets: int = 8) ->
             swap_mints: set[str] = set()
             buys_mints: set[str] = set()
             sells_mints: set[str] = set()
+            buy_ts: dict[str, list[float]] = {}
+            sell_ts: dict[str, list[float]] = {}
             swap_cnt = 0
             buy_cnt = 0
             sell_cnt = 0
             for t in txs:
+                ts = float(t.get("timestamp") or 0.0)
                 if t.get("type") == "SWAP" or t.get("tokenTransfers"):
                     swap_cnt += 1
                     for tr in (t.get("tokenTransfers") or []):
@@ -131,14 +120,23 @@ async def mine_wallets(min_liquidity: float = 50_000.0, max_wallets: int = 8) ->
                         if str(tr.get("toUserAccount") or "") == w:
                             buy_cnt += 1
                             buys_mints.add(m)
+                            if ts > 0:
+                                buy_ts.setdefault(m, []).append(ts)
                         elif str(tr.get("fromUserAccount") or "") == w:
                             sell_cnt += 1
                             sells_mints.add(m)
+                            if ts > 0:
+                                sell_ts.setdefault(m, []).append(ts)
 
-            # Reject high-frequency arbitrage / flip bots that buy AND sell the same
-            # mint repeatedly inside a tiny 15-transaction window.
+            # Reject high-frequency arbitrage / flip bots: overlap >= 2, >=14/15 swaps across >=12 tokens,
+            # OR any buy-sell round-trip inside 15 minutes (900s).
             arb_overlap = len(buys_mints & sells_mints)
-            if arb_overlap >= 2 or (swap_cnt >= 14 and len(swap_mints) >= 12):
+            min_flip_sec = float("inf")
+            for m in (buys_mints & sells_mints):
+                for bt in buy_ts.get(m, []):
+                    for st in sell_ts.get(m, []):
+                        min_flip_sec = min(min_flip_sec, abs(st - bt))
+            if arb_overlap >= 2 or (swap_cnt >= 14 and len(swap_mints) >= 12) or min_flip_sec < 900.0:
                 continue
 
             # Filter for active multi-token human/desk traders (not dead, not single-token devs)
