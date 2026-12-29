@@ -83,3 +83,31 @@ def test_major_routes_registered() -> None:
     assert "/api/major/poll" in paths
     assert "/" in paths
     assert "/api/state" in paths
+
+
+def test_major_health_check_and_shadow_2x() -> None:
+    from src.tools.health_check import analyze_major
+
+    fake_state = {
+        "running": True,
+        "cycle_count": 5,
+        "last_cycle_ts": 1000.0,
+        "last_error": "",
+        "btc_regime": "BULL",
+        "btc_price": 95000.0,
+        "paxg_price": 2650.0,
+        "feed": {"status": "ok", "items": 16},
+        "combined": {"equity_usd": 505.0, "pnl_pct": 1.0, "shadow_2x_equity_usd": 510.0},
+        "portfolios": {
+            "donch_kc_4h_bull": {"equity_usd": 105.0, "pnl_pct": 5.0, "open_count": 1, "closed_count": 2, "direction": "LONG", "max_dd_pct": 2.0}
+        },
+    }
+    summary, findings = analyze_major(fake_state, prev_major={"cycle_count": 4}, now=1100.0)
+    assert summary is not None
+    assert summary["btc_regime"] == "BULL"
+    assert summary["shadow_2x_equity_usd"] == 510.0
+    assert findings == []
+
+    # Stalled cycle triggers CRITICAL
+    _, stall_findings = analyze_major(fake_state, prev_major={"cycle_count": 5}, now=2500.0)
+    assert any(f["severity"] == "CRITICAL" for f in stall_findings)

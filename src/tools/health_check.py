@@ -544,6 +544,73 @@ def analyze(
     }
 
 
+def analyze_major(
+    major_state: dict[str, Any] | None,
+    prev_major: dict[str, Any] | None = None,
+    now: float | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """Audit isolated MajorArena (/api/major/state) without affecting MemeArena checks."""
+    if not major_state:
+        return None, []
+    ts_now = now if now is not None else time.time()
+    findings: list[dict[str, str]] = []
+
+    def add(severity: str, title: str, detail: str) -> None:
+        findings.append({"severity": severity, "category": "major", "title": title, "detail": detail})
+
+    cycles = int(major_state.get("cycle_count") or 0)
+    last_ts = float(major_state.get("last_cycle_ts") or 0.0)
+    running = bool(major_state.get("running", True))
+    last_err = str(major_state.get("last_error") or "")
+    feed = major_state.get("feed") or {}
+    portfolios = major_state.get("portfolios") or {}
+    combined = major_state.get("combined") or {}
+
+    if not running:
+        add("WARN", "MajorArena engine paused", "running=false on /api/major/state.")
+    if last_err:
+        add("WARN", "MajorArena engine error", last_err[:160])
+    if cycles > 0 and last_ts > 0 and (ts_now - last_ts) > 1200.0:
+        add("CRITICAL", "MajorArena cycle stalled", f"Last poll was {_age_str(ts_now - last_ts)} ago.")
+    if prev_major and cycles > 0 and int(prev_major.get("cycle_count") or 0) == cycles and (ts_now - last_ts) > 900.0:
+        add("WARN", "MajorArena cycle count unchanged", f"Stuck at cycle {cycles}.")
+    if feed.get("status") == "degraded":
+        add("WARN", "MajorArena Binance Vision feed degraded", str(feed.get("error") or "status=degraded"))
+    if int(feed.get("items") or 0) == 0 and cycles > 0:
+        add("WARN", "MajorArena feed returned 0 coins", "Check Binance Vision connectivity.")
+
+    for sname, p in portfolios.items():
+        dd = float(p.get("max_dd_pct") or 0.0)
+        if dd >= 12.0:
+            add("WARN", f"MajorArena drawdown elevated: {sname}", f"Max DD {dd:.1f}% (>=12%).")
+
+    summary = {
+        "cycle_count": cycles,
+        "last_cycle_ts": last_ts,
+        "btc_regime": major_state.get("btc_regime", "UNKNOWN"),
+        "btc_price": float(major_state.get("btc_price") or 0.0),
+        "paxg_price": float(major_state.get("paxg_price") or 0.0),
+        "feed_status": feed.get("status", "idle"),
+        "feed_items": int(feed.get("items") or 0),
+        "combined_equity_usd": float(combined.get("equity_usd") or 0.0),
+        "combined_pnl_pct": float(combined.get("pnl_pct") or 0.0),
+        "shadow_2x_equity_usd": float(combined.get("shadow_2x_equity_usd") or combined.get("equity_usd") or 0.0),
+        "open_count": sum(int(p.get("open_count") or 0) for p in portfolios.values()),
+        "closed_count": sum(int(p.get("closed_count") or 0) for p in portfolios.values()),
+        "portfolios": {
+            k: {
+                "equity_usd": float(v.get("equity_usd") or 0.0),
+                "pnl_pct": float(v.get("pnl_pct") or 0.0),
+                "open_count": int(v.get("open_count") or 0),
+                "closed_count": int(v.get("closed_count") or 0),
+                "direction": str(v.get("direction") or ""),
+            }
+            for k, v in portfolios.items()
+        },
+    }
+    return summary, findings
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     lines = [
         f"# MemeArena Hourly Check — **{report['overall']}**",
@@ -567,6 +634,23 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"${s['fees_usd']:.2f} | {s['win_rate_pct']:.1f}% | {s['profit_factor']:.2f} | "
             f"${s['expectancy_usd']:+.3f} | {s['max_drawdown_pct']:.2f}% |"
         )
+    major = report.get("major")
+    if major:
+        lines.append("")
+        lines.append(
+            f"## MajorArena (`/major`) — `{major['btc_regime']}` "
+            f"(BTC `${major['btc_price']:,.0f}` | PAXG `${major['paxg_price']:,.0f}` | "
+            f"Cycle `{major['cycle_count']}` | Feed `{major['feed_status']}/{major['feed_items']}`)"
+        )
+        lines.append(
+            f"- Combined: **${major['combined_equity_usd']:.2f}** (`{major['combined_pnl_pct']:+.2f}%`) | "
+            f"2x Shadow: **${major['shadow_2x_equity_usd']:.2f}** | "
+            f"Open/Closed: `{major['open_count']}/{major['closed_count']}`"
+        )
+        for k, v in (major.get("portfolios") or {}).items():
+            lines.append(
+                f"  - `{k}` ({v['direction']}): `${v['equity_usd']:.2f}` (`{v['pnl_pct']:+.2f}%`, {v['open_count']}o/{v['closed_count']}c)"
+            )
     lines.append("")
     findings = report["findings"]
     if not findings:
@@ -619,6 +703,34 @@ def main() -> int:
         }
     else:
         report = analyze(health, state, prev, url)
+        # Also audit isolated MajorArena (/api/major/state) without breaking MemeArena on older deploys
+        major_state: dict[str, Any] | None = None
+        try:
+            major_state = _fetch_json(f"{url}/api/major/state", timeout=15)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                major_state = None
+            else:
+                major_state = {"running": False, "last_error": f"HTTP {exc.code}", "feed": {"status": "degraded"}}
+        except Exception as exc:
+            major_state = {"running": False, "last_error": str(exc)[:120], "feed": {"status": "degraded"}}
+
+        prev_major = prev.get("major") if prev else None
+        major_summary, major_findings = analyze_major(major_state, prev_major=prev_major, now=report["checked_at"])
+        if major_summary is not None:
+            report["major"] = major_summary
+        if major_findings:
+            prev_keys = set(prev.get("finding_keys") or []) if prev is not None else set()
+            for f in major_findings:
+                key = f"{f['severity']}:{f['category']}:{f['title']}"
+                report.setdefault("finding_keys", []).append(key)
+                is_new = key not in prev_keys
+                f["is_new"] = is_new
+                if is_new:
+                    report["new_finding_count"] = int(report.get("new_finding_count", 0)) + 1
+                report["findings"].append(f)
+            max_sev = max((SEVERITY_ORDER[f["severity"]] for f in report["findings"]), default=0)
+            report["overall"] = {0: "OK", 1: "WARN", 2: "CRITICAL"}[max_sev]
 
     if not args.no_save:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -627,6 +739,7 @@ def main() -> int:
             "overall": report["overall"],
             "cycle_count": report["cycle_count"],
             "strategies": report["strategies"],
+            "major": report.get("major"),
             "finding_count": len(report["findings"]),
             "finding_keys": report.get("finding_keys", []),
             "new_finding_count": report.get("new_finding_count", len(report["findings"])),

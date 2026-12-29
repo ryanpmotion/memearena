@@ -445,11 +445,15 @@ class MajorArenaEngine:
         events = [dict(r) for r in self._conn.execute("SELECT ts, strategy, symbol, kind, detail FROM events ORDER BY id DESC LIMIT 40").fetchall()]
 
         # Goal math ($15-$20/day based on validated 208d backtest portfolio edge)
-        # Combined Lab v2 edge across 5 sleeves: +$86.80 / $500 across 208.3d = +0.0833%/day conservative (or ~0.12% active)
         bt_net_total = sum(m.backtest_net_usd for m in MAJOR_STRATEGY_META.values())
         bt_pct_per_day = (bt_net_total / (len(MAJOR_STRATEGY_META) * STARTING_BANKROLL)) / 208.3 * 100.0
         cap_for_15 = (15.0 / (bt_pct_per_day / 100.0)) if bt_pct_per_day > 0 else 0.0
         cap_for_20 = (20.0 / (bt_pct_per_day / 100.0)) if bt_pct_per_day > 0 else 0.0
+        # 2x perp shadow equity (for validating conservative 2x sizing on low-DD majors)
+        for p in portfolios.values():
+            pnl_1x = float(p["equity_usd"]) - STARTING_BANKROLL
+            p["shadow_2x_equity_usd"] = round(STARTING_BANKROLL + pnl_1x * 2.0, 2)
+        total_shadow_2x = round(total_start + (total_eq - total_start) * 2.0, 2)
 
         return {
             "running": self.running,
@@ -464,6 +468,7 @@ class MajorArenaEngine:
             "symbols": self.feed.symbols(),
             "combined": {
                 "equity_usd": round(total_eq, 2),
+                "shadow_2x_equity_usd": total_shadow_2x,
                 "starting_usd": round(total_start, 2),
                 "pnl_usd": round(total_eq - total_start, 2),
                 "pnl_pct": round((total_eq - total_start) / total_start * 100.0, 2) if total_start else 0.0,
@@ -471,6 +476,8 @@ class MajorArenaEngine:
                 "bt_pct_per_day": round(bt_pct_per_day, 4),
                 "cap_for_15_usd": round(cap_for_15, 0),
                 "cap_for_20_usd": round(cap_for_20, 0),
+                "cap_for_15_2x_usd": round(cap_for_15 / 2.0, 0),
+                "cap_for_20_2x_usd": round(cap_for_20 / 2.0, 0),
             },
             "guardrails": {
                 "starting_per_strategy": STARTING_BANKROLL,
