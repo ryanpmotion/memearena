@@ -4,7 +4,7 @@ Built from live Binance Vision 5m backtest (83.2h x 12 liquid coins):
   - Rule: RSI(14) < 38 + close < BB_lower(20, 2σ) + green candle (close > open)
   - Exits: +1.2% TP / -1.0% SL / 60m max hold (12 x 5m bars)
   - Live backtest: 64.3% WR, PF 1.72 at 0.04% Maker RT | PF 1.45 at 0.10% Taker RT | PF 0.10 at 0.90% DEX RT
-  - Scans top 24 dynamic Binance Vision USDT pairs every 2m (~1-2 trades/hr paper velocity)
+  - Scans top 40 dynamic Binance Vision USDT pairs every 2m (~1-2 trades/hr paper velocity)
   - CAVEAT: 83h sample is tiny (N=28). Paper-only learning lab — do NOT risk real money until N >= 150!
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from src.strategies.cex_ohlcv_feed import HEADERS, SharedCexOhlcvFeed
 class Scalp5mLabStrategy:
     NAME = "scalp_5m_lab"
 
-    def __init__(self, cex_feed: SharedCexOhlcvFeed, cache_ttl_sec: float = 120.0, max_symbols: int = 24) -> None:
+    def __init__(self, cex_feed: SharedCexOhlcvFeed, cache_ttl_sec: float = 120.0, max_symbols: int = 40) -> None:
         self.cex_feed = cex_feed
         self.cache_ttl_sec = cache_ttl_sec
         self.max_symbols = max_symbols
