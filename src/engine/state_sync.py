@@ -31,7 +31,7 @@ def is_sync_configured() -> bool:
     )
 
 
-def restore_db_from_github(db_path: Path) -> bool:
+def restore_db_from_github(db_path: Path, remote_path: str = STATE_FILE_PATH) -> bool:
     """Restore SQLite DB from the private `state` branch of STATE_REPO on startup.
 
     Prevents Render's ephemeral free-tier disk from resetting portfolios back to $100
@@ -42,7 +42,7 @@ def restore_db_from_github(db_path: Path) -> bool:
     if not token or not repo:
         return False
 
-    url = f"https://api.github.com/repos/{repo}/contents/{STATE_FILE_PATH}"
+    url = f"https://api.github.com/repos/{repo}/contents/{remote_path}"
     try:
         with httpx.Client(timeout=20.0) as client:
             r = client.get(url, headers=_github_headers(token), params={"ref": STATE_BRANCH})
@@ -104,7 +104,7 @@ def _ensure_state_branch(client: httpx.Client, repo: str, token: str) -> None:
         create_r.raise_for_status()
 
 
-def backup_db_to_github(db_path: Path) -> bool:
+def backup_db_to_github(db_path: Path, remote_path: str = STATE_FILE_PATH) -> bool:
     """Safely snapshot SQLite DB and push gzipped bytes to the `state` branch."""
     token = os.getenv("GITHUB_STATE_TOKEN", "").strip()
     repo = os.getenv("STATE_REPO", "").strip()
@@ -127,7 +127,7 @@ def backup_db_to_github(db_path: Path) -> bool:
     try:
         with httpx.Client(timeout=25.0) as client:
             _ensure_state_branch(client, repo, token)
-            url = f"https://api.github.com/repos/{repo}/contents/{STATE_FILE_PATH}"
+            url = f"https://api.github.com/repos/{repo}/contents/{remote_path}"
             existing_sha = None
             get_r = client.get(url, headers=headers, params={"ref": STATE_BRANCH})
             if get_r.status_code == 200:

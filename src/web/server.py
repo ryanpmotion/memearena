@@ -10,17 +10,21 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from src.config import CONFIG
+from src.engine.major_engine import MAJOR_DB_PATH, MAJOR_REMOTE_STATE, MajorArenaEngine
 from src.engine.paper_trader import PaperTradingEngine
 from src.engine.state_sync import backup_db_to_github, is_sync_configured, restore_db_from_github
 from src.security.sanitizer import sanitize_untrusted_text
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-# Restore persisted SQLite DB from GitHub `state` branch BEFORE opening engine
+# Restore persisted SQLite DBs from GitHub `state` branch BEFORE opening engines
 restore_db_from_github(CONFIG.db_path)
+restore_db_from_github(MAJOR_DB_PATH, remote_path=MAJOR_REMOTE_STATE)
 engine = PaperTradingEngine(CONFIG)
+major_engine = MajorArenaEngine(MAJOR_DB_PATH)
 _bg_task: asyncio.Task[None] | None = None
 _exit_task: asyncio.Task[None] | None = None
 _sync_task: asyncio.Task[None] | None = None
+_major_task: asyncio.Task[None] | None = None
 
 
 async def _poll_loop() -> None:
@@ -47,14 +51,27 @@ async def _fast_exit_loop() -> None:
         await asyncio.sleep(CONFIG.fast_exit_interval_seconds)
 
 
+async def _major_poll_loop() -> None:
+    """Independent poll loop for MajorArena (/major); checks every 5 minutes."""
+    await asyncio.sleep(5.0)
+    while True:
+        try:
+            if major_engine.running:
+                await major_engine.run_cycle()
+        except Exception as exc:
+            major_engine.last_error = str(exc)[:200]
+        await asyncio.sleep(300.0)
+
+
 async def _state_sync_loop() -> None:
-    """Persist SQLite DB every 5 min to GitHub `state` branch (free persistent storage)."""
+    """Persist SQLite DBs every 5 min to GitHub `state` branch (free persistent storage)."""
     if not is_sync_configured():
         return
     await asyncio.sleep(60.0)
     while True:
         try:
             await asyncio.to_thread(backup_db_to_github, CONFIG.db_path)
+            await asyncio.to_thread(backup_db_to_github, MAJOR_DB_PATH, MAJOR_REMOTE_STATE)
         except Exception:
             pass
         await asyncio.sleep(300.0)
@@ -62,19 +79,22 @@ async def _state_sync_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _bg_task, _exit_task, _sync_task
+    global _bg_task, _exit_task, _sync_task, _major_task
     _bg_task = asyncio.create_task(_poll_loop())
     _exit_task = asyncio.create_task(_fast_exit_loop())
     _sync_task = asyncio.create_task(_state_sync_loop())
+    _major_task = asyncio.create_task(_major_poll_loop())
     try:
         yield
     finally:
-        for t in (_bg_task, _exit_task, _sync_task):
+        for t in (_bg_task, _exit_task, _sync_task, _major_task):
             if t:
                 t.cancel()
         if is_sync_configured():
             await asyncio.to_thread(backup_db_to_github, CONFIG.db_path)
+            await asyncio.to_thread(backup_db_to_github, MAJOR_DB_PATH, MAJOR_REMOTE_STATE)
         await engine.close()
+        await major_engine.close()
 
 
 app = FastAPI(title="MemeArena — Live Solana Paper Trading", lifespan=lifespan)
@@ -97,6 +117,43 @@ class ToggleRequest(BaseModel):
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/major")
+async def major_index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "major.html")
+
+
+@app.get("/api/major/state")
+async def get_major_state() -> dict[str, Any]:
+    return major_engine.get_snapshot()
+
+
+@app.post("/api/major/poll")
+async def force_major_poll() -> dict[str, Any]:
+    return await major_engine.run_cycle()
+
+
+@app.post("/api/major/running")
+async def set_major_running(req: ToggleRequest) -> dict[str, Any]:
+    major_engine.running = req.enabled
+    return {"running": major_engine.running}
+
+
+@app.post("/api/major/pause/{strategy}")
+async def pause_major_strategy(strategy: str, req: ToggleRequest) -> dict[str, Any]:
+    if strategy not in major_engine.strategy_paused:
+        raise HTTPException(status_code=404, detail="Unknown major strategy")
+    major_engine.strategy_paused[strategy] = req.enabled
+    return {"strategy": strategy, "paused": major_engine.strategy_paused[strategy]}
+
+
+@app.post("/api/major/reset")
+async def reset_major_arena() -> dict[str, Any]:
+    res = major_engine.reset_arena()
+    if is_sync_configured():
+        await asyncio.to_thread(backup_db_to_github, MAJOR_DB_PATH, MAJOR_REMOTE_STATE)
+    return res
 
 
 @app.get("/health")

@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>MajorArena — BTC, ETH, SOL & Major Crypto Paper Trading</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #131822;
+      --panel-2: #1a2130;
+      --border: #263044;
+      --text: #e6edf7;
+      --muted: #8ea0bd;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --blue: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px; line-height: 1.4;
+    }
+    .wrap { max-width: 1360px; margin: 0 auto; padding: 18px 20px 44px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); }
+    .dot.paused { background: var(--amber); box-shadow: none; }
+    h1 { margin: 0; font-size: 18px; letter-spacing: 0.2px; }
+    .sub { color: var(--muted); font-size: 12px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button, .btn-link {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+    }
+    button:hover, .btn-link:hover { border-color: #3f4f6e; }
+    button.primary { background: #1d4ed8; border-color: #2563eb; }
+    .pills { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px;
+      border-radius: 999px; background: var(--panel); border: 1px solid var(--border); font-size: 11px;
+    }
+    .pdot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+    .pdot.ok { background: var(--green); }
+    .pdot.degraded { background: var(--amber); }
+    .reg-bull { color: var(--green); font-weight: 700; }
+    .reg-chop { color: var(--amber); font-weight: 700; }
+    .reg-bear { color: var(--red); font-weight: 700; }
+    .summary {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px; margin-bottom: 14px;
+    }
+    .arena {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px; margin-bottom: 14px;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+    }
+    .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .card-title { font-size: 14px; font-weight: 700; }
+    .badge {
+      font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 6px;
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
+    }
+    .badge.long { background: rgba(34,197,94,0.14); color: var(--green); border-color: rgba(34,197,94,0.35); }
+    .badge.short { background: rgba(244,63,94,0.14); color: #fb7185; border-color: rgba(244,63,94,0.35); }
+    .badge.lead { background: rgba(56,189,248,0.16); color: var(--blue); border-color: rgba(56,189,248,0.4); }
+    .equity-big { font-size: 26px; font-weight: 800; letter-spacing: -0.5px; }
+    .pnl { font-size: 12px; font-weight: 700; margin-left: 6px; }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+    .stats-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin-top: 10px;
+    }
+    .stat { background: var(--panel-2); border-radius: 8px; padding: 7px 9px; }
+    .stat label { display: block; font-size: 10px; color: var(--muted); text-transform: uppercase; }
+    .stat span { font-size: 12px; font-weight: 700; }
+    .desc { font-size: 11px; color: var(--muted); margin-top: 8px; min-height: 32px; }
+    .chart-wrap { width: 100%; height: 220px; }
+    .grid-2 { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; margin-top: 14px; }
+    @media (max-width: 980px) { .grid-2 { grid-template-columns: 1fr; } }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 7px 6px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+    .scroll { max-height: 290px; overflow-y: auto; }
+    .guard-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+    .gbox { background: var(--panel-2); border-radius: 8px; padding: 8px 10px; }
+    .gbox label { font-size: 10px; color: var(--muted); display: block; }
+    .gbox b { font-size: 13px; }
+    .mini-btn { padding: 3px 8px; font-size: 10px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="brand">
+        <div id="statusDot" class="dot"></div>
+        <h1>MajorArena — BTC, ETH, SOL & Major Crypto Paper Lab</h1>
+      </div>
+      <div id="engineMeta" class="sub">Loading live Binance Vision 1h/4h feed...</div>
+    </div>
+    <div class="controls">
+      <a class="btn-link" href="/">← MemeArena</a>
+      <button class="primary" onclick="forcePoll()">Poll Live Now</button>
+      <button id="pauseBtn" onclick="toggleEngine()">Pause</button>
+    </div>
+  </header>
+
+  <div id="pillsBar" class="pills"></div>
+
+  <div class="summary" id="summaryCards"></div>
+
+  <div class="arena" id="strategyCards"></div>
+
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-head">
+      <div class="card-title">Head-to-Head Equity Curve (16 Majors + PAXG Gold, 0.10% Maker RT)</div>
+      <div id="chartLegend" class="sub"></div>
+    </div>
+    <svg id="equityChart" class="chart-wrap" viewBox="0 0 900 220" preserveAspectRatio="none"></svg>
+  </div>
+
+  <div class="card" style="margin-bottom:14px;">
+    <div class="card-head">
+      <div class="card-title">Hard Risk Guardrails & Cost Model</div>
+      <div class="sub">Isolated SQLite ledger (`major_arena.db`) — zero effect on MemeArena (`/`)</div>
+    </div>
+    <div id="guardrailsGrid" class="guard-grid"></div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Open Positions</div>
+        <div id="openCount" class="sub">0 open</div>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Strategy</th><th>Coin</th><th>Side</th><th>Entry / Now</th><th>Stop</th><th>Size</th><th>uPnL</th><th>Age</th></tr></thead>
+          <tbody id="openBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">208-Day Real-Data Backtest Benchmark</div>
+        <div class="sub">16 Majors | 0.10% Maker RT | Ex-Top-2</div>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Strategy</th><th>Dir</th><th>PF</th><th>Ex2PF</th><th>WR%</th><th>Net $100</th><th>MaxDD</th></tr></thead>
+          <tbody id="benchBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Recent Closed Trades</div>
+        <div class="sub">Maker 0.10% RT</div>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Strategy</th><th>Coin</th><th>Side</th><th>Return</th><th>Net $</th><th>Hold</th><th>Exit</th></tr></thead>
+          <tbody id="tradesBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Recent Engine Events</div>
+        <div class="sub">Latest 40</div>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Time</th><th>Strategy</th><th>Coin</th><th>Event</th><th>Detail</th></tr></thead>
+          <tbody id="eventsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+let lastState = null;
+
+function fmtUsd(v) { return (v >= 0 ? '$' : '-$') + Math.abs(v).toFixed(2); }
+function fmtPx(v) { return v >= 100 ? '$' + v.toFixed(2) : v >= 1 ? '$' + v.toFixed(4) : '$' + v.toFixed(6); }
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function fmtAge(ts) {
+  if (!ts) return 'never';
+  const s = Math.max(0, Math.floor(Date.now()/1000 - ts));
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s/60) + 'm ago';
+  return (s/3600).toFixed(1) + 'h ago';
+}
+
+function renderChart(curve, portfolios) {
+  const svg = document.getElementById('equityChart');
+  const keys = Object.keys(portfolios);
+  document.getElementById('chartLegend').innerHTML = keys
+    .map(k => `<span style="color:${portfolios[k].color}">● ${esc(portfolios[k].label)}</span>`)
+    .join(' &nbsp;&nbsp; ');
+
+  if (!curve || curve.length < 2) {
+    svg.innerHTML = `<text x="450" y="110" text-anchor="middle" fill="#8ea0bd" font-size="13">Collecting equity points across cycles...</text>`;
+    return;
+  }
+  const W = 900, H = 220, pad = 26;
+  let minY = 98, maxY = 102;
+  for (const pt of curve) {
+    for (const k of keys) {
+      if (pt[k] !== undefined) { minY = Math.min(minY, pt[k]); maxY = Math.max(maxY, pt[k]); }
+    }
+  }
+  const margin = Math.max(0.5, (maxY - minY) * 0.12);
+  minY -= margin; maxY += margin;
+  const x = i => pad + (i / Math.max(1, curve.length - 1)) * (W - pad * 2);
+  const y = v => H - pad - ((v - minY) / Math.max(0.01, maxY - minY)) * (H - pad * 2);
+
+  let html = `<line x1="${pad}" y1="${y(100)}" x2="${W-pad}" y2="${y(100)}" stroke="#334155" stroke-dasharray="4 4"/>`;
+  html += `<text x="4" y="${y(maxY)+4}" fill="#8ea0bd" font-size="10">$${maxY.toFixed(1)}</text>`;
+  html += `<text x="4" y="${y(minY)+4}" fill="#8ea0bd" font-size="10">$${minY.toFixed(1)}</text>`;
+  for (const k of keys) {
+    const pts = curve.map((pt, i) => pt[k] !== undefined ? `${x(i).toFixed(1)},${y(pt[k]).toFixed(1)}` : null).filter(Boolean);
+    if (pts.length >= 2) {
+      html += `<polyline fill="none" stroke="${portfolios[k].color}" stroke-width="2.2" points="${pts.join(' ')}"/>`;
+    }
+  }
+  svg.innerHTML = html;
+}
+
+function render(s) {
+  lastState = s;
+  const dot = document.getElementById('statusDot');
+  dot.className = 'dot' + (s.running ? '' : ' paused');
+  document.getElementById('pauseBtn').textContent = s.running ? 'Pause' : 'Resume';
+  document.getElementById('engineMeta').textContent =
+    `Cycle #${s.cycle_count} · Last poll: ${fmtAge(s.last_cycle_ts)} · ${s.symbols_count} major assets · Keyless Binance Vision` +
+    (s.last_error ? ` · Err: ${s.last_error}` : '');
+
+  const regClass = s.btc_regime === 'BULL' ? 'reg-bull' : s.btc_regime === 'BEAR' ? 'reg-bear' : 'reg-chop';
+  const f = s.feed || {};
+  document.getElementById('pillsBar').innerHTML = `
+    <span class="pill"><span class="pdot ${f.status === 'ok' ? 'ok' : 'degraded'}"></span>Binance Vision: <b>${esc(f.status || 'idle')}</b> (${f.items || 0} coins)</span>
+    <span class="pill">BTC Macro Regime: <span class="${regClass}">${esc(s.btc_regime)}</span> (${fmtPx(s.btc_price || 0)})</span>
+    <span class="pill">PAXG Gold Hedge: <b>${fmtPx(s.paxg_price || 0)}</b></span>
+    <span class="pill">Fee Model: <b>0.10% Maker RT</b> (Shadow Taker: 0.20% RT)</span>
+  `;
+
+  const c = s.combined;
+  const cpnlCls = c.pnl_usd >= 0 ? 'pos' : 'neg';
+  document.getElementById('summaryCards').innerHTML = `
+    <div class="card">
+      <div class="sub">Combined Portfolio (5 × $100)</div>
+      <div class="equity-big">${fmtUsd(c.equity_usd)} <span class="pnl ${cpnlCls}">${c.pnl_usd >= 0 ? '+' : ''}${c.pnl_pct.toFixed(2)}%</span></div>
+      <div class="sub">Total fees: $${c.fees_usd.toFixed(3)}</div>
+    </div>
+    <div class="card">
+      <div class="sub">Validated 208d Backtest Edge</div>
+      <div class="equity-big pos">+${c.bt_pct_per_day.toFixed(3)}%<span class="sub">/day</span></div>
+      <div class="sub">Combined 5-sleeve Maker RT (Ex-Top-2 &gt; 1.0)</div>
+    </div>
+    <div class="card">
+      <div class="sub">Est. Capital for $15/day</div>
+      <div class="equity-big">$${Number(c.cap_for_15_usd).toLocaleString()}</div>
+      <div class="sub">Paper-only until 60+ live trades confirm PF ≥ 1.3</div>
+    </div>
+    <div class="card">
+      <div class="sub">Est. Capital for $20/day</div>
+      <div class="equity-big">$${Number(c.cap_for_20_usd).toLocaleString()}</div>
+      <div class="sub">At 12% slot / 48% max exposure</div>
+    </div>
+  `;
+
+  const list = Object.values(s.portfolios);
+  const maxEq = Math.max(...list.map(p => p.equity_usd));
+  document.getElementById('strategyCards').innerHTML = list.map(p => {
+    const cls = p.pnl_usd >= 0 ? 'pos' : 'neg';
+    const isLead = p.equity_usd === maxEq && p.equity_usd > 100.0;
+    const dirCls = p.direction === 'LONG' ? 'long' : 'short';
+    return `
+      <div class="card" style="border-top:3px solid ${p.color};">
+        <div class="card-head">
+          <div>
+            <div class="card-title">${esc(p.label)}</div>
+            <div class="sub">${esc(p.regime_note)}</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-end;">
+            <span class="badge ${dirCls}">${esc(p.direction)}</span>
+            ${isLead ? '<span class="badge lead">LEADER</span>' : ''}
+          </div>
+        </div>
+        <div class="equity-big">${fmtUsd(p.equity_usd)} <span class="pnl ${cls}">${p.pnl_usd >= 0 ? '+' : ''}${p.pnl_pct.toFixed(2)}%</span></div>
+        <div class="sub">Shadow Taker (0.20%): <b>${fmtUsd(p.taker_shadow_equity_usd)}</b> · Cash: ${fmtUsd(p.cash_usd)}</div>
+        <div class="stats-grid">
+          <div class="stat"><label>Open / Closed</label><span>${p.open_count} / ${p.closed_count}</span></div>
+          <div class="stat"><label>WR / PF</label><span>${p.win_rate_pct}% / ${p.profit_factor}</span></div>
+          <div class="stat"><label>Max DD</label><span>${p.max_dd_pct}%</span></div>
+          <div class="stat"><label>Fees Paid</label><span>$${p.fees_usd.toFixed(3)}</span></div>
+        </div>
+        <div class="desc">${esc(p.description)}</div>
+        <div style="margin-top:8px;">
+          <button class="mini-btn" onclick="toggleStrategy('${p.key}', ${!p.paused})">${p.paused ? 'Resume' : 'Pause'}</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  renderChart(s.equity_curve, s.portfolios);
+
+  const g = s.guardrails;
+  document.getElementById('guardrailsGrid').innerHTML = `
+    <div class="gbox"><label>Start / Strategy</label><b>$${g.starting_per_strategy}</b></div>
+    <div class="gbox"><label>Max Slot Size</label><b>${g.max_position_pct}%</b></div>
+    <div class="gbox"><label>Max Exposure</label><b>${g.max_exposure_pct}% (${g.max_open_positions} slots)</b></div>
+    <div class="gbox"><label>Daily Loss Breaker</label><b>-${g.daily_loss_limit_pct}%</b></div>
+    <div class="gbox"><label>Maker RT Fee</label><b>${g.maker_rt_pct.toFixed(2)}%</b></div>
+    <div class="gbox"><label>Shadow Taker RT</label><b>${g.taker_rt_pct.toFixed(2)}%</b></div>
+    <div class="gbox"><label>SL Cooldown</label><b>${g.sl_cooldown_hours.toFixed(0)}h</b></div>
+  `;
+
+  document.getElementById('openCount').textContent = `${s.open_positions.length} open`;
+  document.getElementById('openBody').innerHTML = s.open_positions.length
+    ? s.open_positions.map(p => `
+      <tr>
+        <td>${esc(p.strategy)}</td>
+        <td><b>${esc(p.symbol)}</b></td>
+        <td><span class="badge ${p.direction === 'LONG' ? 'long' : 'short'}">${esc(p.direction)}</span></td>
+        <td>${fmtPx(p.entry_price)}<br/><span class="sub">${fmtPx(p.current_price)}</span></td>
+        <td>${fmtPx(p.stop_price)}</td>
+        <td>${fmtUsd(p.entry_usd)}</td>
+        <td class="${p.unrealized_pnl_usd >= 0 ? 'pos' : 'neg'}">${p.unrealized_ret_pct >= 0 ? '+' : ''}${p.unrealized_ret_pct.toFixed(2)}%<br/>${fmtUsd(p.unrealized_pnl_usd)}</td>
+        <td>${p.hold_hours}h</td>
+      </tr>`).join('')
+    : `<tr><td colspan="8" class="sub">No open positions right now.</td></tr>`;
+
+  document.getElementById('benchBody').innerHTML = list.map(p => `
+    <tr>
+      <td><b>${esc(p.label)}</b></td>
+      <td><span class="badge ${p.direction === 'LONG' ? 'long' : 'short'}">${esc(p.direction)}</span></td>
+      <td>${p.backtest.pf.toFixed(2)}</td>
+      <td><b>${p.backtest.ex2_pf.toFixed(2)}</b></td>
+      <td>${p.backtest.wr.toFixed(1)}%</td>
+      <td class="pos">+$${p.backtest.net_usd.toFixed(2)}</td>
+      <td>${p.backtest.dd_pct.toFixed(1)}%</td>
+    </tr>`).join('');
+
+  document.getElementById('tradesBody').innerHTML = s.recent_trades.length
+    ? s.recent_trades.map(t => `
+      <tr>
+        <td>${esc(t.strategy)}</td>
+        <td><b>${esc(t.symbol)}</b></td>
+        <td><span class="badge ${t.direction === 'LONG' ? 'long' : 'short'}">${esc(t.direction)}</span></td>
+        <td class="${t.ret_pct >= 0 ? 'pos' : 'neg'}">${t.ret_pct >= 0 ? '+' : ''}${t.ret_pct.toFixed(2)}%</td>
+        <td class="${t.net_pnl_usd >= 0 ? 'pos' : 'neg'}">${fmtUsd(t.net_pnl_usd)}</td>
+        <td>${t.hold_hours.toFixed(1)}h</td>
+        <td class="sub">${esc(t.exit_reason)}</td>
+      </tr>`).join('')
+    : `<tr><td colspan="7" class="sub">No closed trades yet.</td></tr>`;
+
+  document.getElementById('eventsBody').innerHTML = s.events.length
+    ? s.events.map(e => `
+      <tr>
+        <td class="sub">${fmtAge(e.ts)}</td>
+        <td>${esc(e.strategy)}</td>
+        <td><b>${esc(e.symbol)}</b></td>
+        <td>${esc(e.kind)}</td>
+        <td class="sub">${esc(e.detail)}</td>
+      </tr>`).join('')
+    : `<tr><td colspan="5" class="sub">No events yet.</td></tr>`;
+}
+
+async function fetchState() {
+  try {
+    const r = await fetch('/api/major/state');
+    if (r.ok) render(await r.json());
+  } catch (e) { console.error(e); }
+}
+async function forcePoll() {
+  await fetch('/api/major/poll', { method: 'POST' });
+  await fetchState();
+}
+async function toggleEngine() {
+  if (!lastState) return;
+  await fetch('/api/major/running', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ enabled: !lastState.running })
+  });
+  await fetchState();
+}
+async function toggleStrategy(key, paused) {
+  await fetch(`/api/major/pause/${encodeURIComponent(key)}`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ enabled: paused })
+  });
+  await fetchState();
+}
+
+fetchState();
+setInterval(fetchState, 10000);
+</script>
+</body>
+</html>

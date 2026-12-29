@@ -3,6 +3,8 @@
 __pycache__/
 *.pyc
 data/paper_trading.db
+data/major_arena.db
+data/major_ohlcv_history/
 data/health_history.jsonl
 data/health_report_latest.md
 .pytest_cache/
