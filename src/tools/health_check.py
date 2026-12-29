@@ -228,6 +228,8 @@ def analyze(
 
     for sname, s in strategies.items():
         eq = float(s.get("equity_usd") or 0.0)
+        maker_eq = float(s.get("limit_shadow_equity_usd") or eq)
+        fee_saved = float(s.get("limit_fee_saved_usd") or 0.0)
         pnl_pct = float(s.get("total_pnl_pct") or 0.0)
         pnl_usd = float(s.get("total_pnl_usd") or 0.0)
         closed = int(s.get("closed_trades") or 0)
@@ -243,6 +245,8 @@ def analyze(
 
         strat_summary[sname] = {
             "equity_usd": eq,
+            "limit_shadow_equity_usd": maker_eq,
+            "limit_fee_saved_usd": fee_saved,
             "pnl_pct": pnl_pct,
             "pnl_usd": pnl_usd,
             "closed_trades": closed,
@@ -258,6 +262,14 @@ def analyze(
 
         if paused:
             add("WARN", sname, f"{sname} is PAUSED", "Strategy will not open new positions.")
+
+        if closed >= 5 and maker_eq > 100.0 and eq < 100.0:
+            add(
+                "WARN",
+                sname,
+                f"{sname} profitable on Maker ({maker_eq:.2f}) but losing on DEX ({eq:.2f})",
+                f"AMM swap fees ate ${fee_saved:.2f} over {closed} trades — execute on CEX/Hyperliquid maker only.",
+            )
 
         # Not moving / not trading detection (4h/1h regime-gated swing strategies intentionally wait in CHOP/BEAR)
         is_1h_swing = sname in ("rsi_swing", "bb_reclaim", "pb_reclaim", "donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h", "scalp_5m_lab")
@@ -544,12 +556,13 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"5m `{report['sol_regime'].get('sol_5m_pct', 0)}%`)",
         "",
         "## Strategies",
-        "| Strategy | Equity | PnL | Open | Closed | Blocked | Fees | WR | PF | Expectancy | Max DD |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Strategy | Equity | Maker Eq | PnL | Open | Closed | Blocked | Fees | WR | PF | Expectancy | Max DD |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for name, s in report["strategies"].items():
+        maker_eq = float(s.get("limit_shadow_equity_usd") or s["equity_usd"])
         lines.append(
-            f"| `{name}` | ${s['equity_usd']:.2f} | {s['pnl_pct']:+.2f}% | "
+            f"| `{name}` | ${s['equity_usd']:.2f} | ${maker_eq:.2f} | {s['pnl_pct']:+.2f}% | "
             f"{s['open_positions']} | {s['closed_trades']} | {s['blocked_count']} | "
             f"${s['fees_usd']:.2f} | {s['win_rate_pct']:.1f}% | {s['profit_factor']:.2f} | "
             f"${s['expectancy_usd']:+.3f} | {s['max_drawdown_pct']:.2f}% |"
