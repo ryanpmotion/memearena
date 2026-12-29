@@ -245,6 +245,17 @@ const fmtPrice = v => {
 };
 const fmtTime = ts => ts ? new Date(ts * 1000).toLocaleTimeString() : "—";
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function strategyTag(name) {
+  const map = {
+    donch_kc_4h: { cls: "social", label: "DONCH4H" },
+    rsi_swing_4h: { cls: "inj", label: "RSI4H" },
+    nfi_bull_1h: { cls: "buy", label: "NFI1H" },
+    crash_bounce_1h: { cls: "sell", label: "CRASH1H" },
+    smart_money: { cls: "smart", label: "SMART" },
+  };
+  const info = map[name] || { cls: "smart", label: String(name || "?").slice(0, 7).toUpperCase() };
+  return `<span class="tag ${info.cls}">${esc(info.label)}</span>`;
+}
 
 function renderStrategyCard(id, title, s, isLead) {
   const cls = s.total_pnl_usd >= 0 ? "pos" : "neg";
@@ -379,7 +390,7 @@ function render(state) {
         const pnl = p.current_value_usd - p.entry_value_usd;
         const pct = p.entry_value_usd > 0 ? (pnl / p.entry_value_usd * 100) : 0;
         return `<tr>
-          <td><span class="tag ${p.strategy==='rsi_swing'?'social':(p.strategy==='bb_reclaim'?'inj':(p.strategy==='pb_reclaim'?'buy':'smart'))}">${p.strategy==='rsi_swing'?'RSI':(p.strategy==='bb_reclaim'?'BB':(p.strategy==='pb_reclaim'?'PB':'SMART'))}</span></td>
+          <td>${strategyTag(p.strategy)}</td>
           <td><a href="${esc(p.url)}" target="_blank">${esc(p.symbol)}</a></td>
           <td>${fmtPrice(p.entry_price)}</td>
           <td>${fmtPrice(p.current_price)}</td>
@@ -393,7 +404,7 @@ function render(state) {
   document.getElementById("tradesBody").innerHTML = state.trades.length
     ? state.trades.map(t => `<tr>
         <td>${fmtTime(t.timestamp)}</td>
-        <td><span class="tag ${t.strategy==='rsi_swing'?'social':(t.strategy==='bb_reclaim'?'inj':(t.strategy==='pb_reclaim'?'buy':'smart'))}">${t.strategy==='rsi_swing'?'RSI':(t.strategy==='bb_reclaim'?'BB':(t.strategy==='pb_reclaim'?'PB':'SM'))}</span></td>
+        <td>${strategyTag(t.strategy)}</td>
         <td><span class="tag ${t.side==='BUY'?'buy':'sell'}">${t.side}</span></td>
         <td>${esc(t.symbol)}</td>
         <td>${fmtPrice(t.price)}</td>
@@ -407,7 +418,7 @@ function render(state) {
   document.getElementById("blockedBody").innerHTML = state.blocked_events.length
     ? state.blocked_events.map(b => `<tr>
         <td>${fmtTime(b.timestamp)}</td>
-        <td><span class="tag ${b.strategy==='rsi_swing'?'social':(b.strategy==='bb_reclaim'?'inj':(b.strategy==='pb_reclaim'?'buy':'smart'))}">${b.strategy==='rsi_swing'?'RSI':(b.strategy==='bb_reclaim'?'BB':(b.strategy==='pb_reclaim'?'PB':'SM'))}</span></td>
+        <td>${strategyTag(b.strategy)}</td>
         <td>${esc(b.symbol)} ${b.is_injection?'<span class="tag inj">INJECTION</span>':''}</td>
         <td style="color:var(--muted)">${esc(b.reason)}</td>
       </tr>`).join("")
