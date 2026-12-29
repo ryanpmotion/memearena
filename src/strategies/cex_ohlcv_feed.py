@@ -21,14 +21,66 @@ from src.research.lab_v7_tournament import Bar, build_sol_regime_map
 
 HEADERS = {"User-Agent": "MemeArenaEngine/8.0", "Accept": "application/json"}
 
+EXCLUDED_DYNAMIC_BASES = frozenset({
+    "USDC", "FDUSD", "TUSD", "USDE", "DAI", "EUR", "TRY", "BRL", "USD1", "USDP",
+    "BUSD", "AEUR", "USTC", "EURI", "XUSD", "RLUSD", "PAXG", "XAUT", "WBTC",
+    "WBETH", "STETH", "BNSOL", "BFUSD", "RWUSD", "FRAX", "U", "USDY", "PYUSD",
+    "USDD", "SUSD", "CUSD", "KAVA", "EURC", "GUSD",
+})
+
+
+def filter_dynamic_binance_pairs(
+    rows: list[dict[str, Any]],
+    *,
+    min_quote_vol_usd: float = 2_000_000.0,
+    max_pairs: int = 55,
+) -> list[tuple[str, str]]:
+    """Select top liquid non-stable, non-leveraged ASCII USDT pairs by 24h quote volume."""
+    cands: list[tuple[float, str, str]] = []
+    for x in rows or []:
+        if not isinstance(x, dict):
+            continue
+        sym = str(x.get("symbol") or "").upper().strip()
+        if not sym.endswith("USDT"):
+            continue
+        base = sym[:-4]
+        if (
+            not base
+            or not base.isascii()
+            or base in EXCLUDED_DYNAMIC_BASES
+            or base.endswith(("UP", "DOWN", "BULL", "BEAR", "USD", "B"))
+        ):
+            continue
+        try:
+            qv = float(x.get("quoteVolume") or 0.0)
+            px = float(x.get("lastPrice") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if px > 0 and qv >= min_quote_vol_usd:
+            cands.append((qv, base, sym))
+    cands.sort(reverse=True)
+    return [(base, sym) for _, base, sym in cands[:max_pairs]]
+
 
 class SharedCexOhlcvFeed:
-    """Shared cached 1h & 4h OHLCV client for the 27 Arena v8 liquid assets."""
+    """Shared cached 1h & 4h OHLCV client with dynamic top-volume Binance Vision discovery."""
 
-    def __init__(self, cache_ttl_1h: float = 600.0, cache_ttl_4h: float = 1800.0) -> None:
+    def __init__(
+        self,
+        cache_ttl_1h: float = 600.0,
+        cache_ttl_4h: float = 1800.0,
+        universe_ttl: float = 21600.0,
+        min_quote_vol_usd: float = 2_000_000.0,
+        max_dynamic_pairs: int = 55,
+    ) -> None:
         self.cache_ttl_1h = cache_ttl_1h
         self.cache_ttl_4h = cache_ttl_4h
+        self.universe_ttl = universe_ttl
+        self.min_quote_vol_usd = min_quote_vol_usd
+        self.max_dynamic_pairs = max_dynamic_pairs
         self._client = httpx.AsyncClient(timeout=12.0, headers=HEADERS, follow_redirects=True)
+        self._binance_pairs: list[tuple[str, str]] = list(BINANCE_SYMBOLS)
+        self._last_universe_refresh = 0.0
         self._cache_1h: dict[str, tuple[float, list[Bar]]] = {}
         self._cache_4h: dict[str, tuple[float, list[Bar]]] = {}
         self._last_refresh_1h = 0.0
@@ -41,6 +93,7 @@ class SharedCexOhlcvFeed:
             "error": "",
             "items": 0,
             "regime": "CHOP",
+            "universe_mode": "dynamic",
         }
 
     async def close(self) -> None:
@@ -83,8 +136,32 @@ class SharedCexOhlcvFeed:
         step = 3600 if bar_str == "1H" else 14400
         return self._drop_forming(bars, step, time.time())
 
+    async def _refresh_universe_if_needed(self, now: float) -> None:
+        if self._last_universe_refresh > 0.0 and (now - self._last_universe_refresh) < self.universe_ttl:
+            return
+        try:
+            r = await self._client.get("https://data-api.binance.vision/api/v3/ticker/24hr")
+            r.raise_for_status()
+            dynamic = filter_dynamic_binance_pairs(
+                r.json(),
+                min_quote_vol_usd=self.min_quote_vol_usd,
+                max_pairs=self.max_dynamic_pairs,
+            )
+            if dynamic:
+                merged: dict[str, str] = {}
+                for sym, pair in BINANCE_SYMBOLS:
+                    merged[sym] = pair
+                for sym, pair in dynamic:
+                    merged.setdefault(sym, pair)
+                self._binance_pairs = list(merged.items())
+                self._last_universe_refresh = now
+        except Exception:
+            # Keep previous/core baseline list on transient failure
+            if self._last_universe_refresh == 0.0:
+                self._last_universe_refresh = now - self.universe_ttl + 300.0
+
     async def ensure_fresh(self) -> None:
-        """Refresh 1h (every 10m) and 4h (every 30m) caches concurrently without rate limits."""
+        """Refresh dynamic universe (6h) + 1h (10m) & 4h (30m) caches concurrently."""
         now = time.time()
         need_1h = (now - self._last_refresh_1h) >= self.cache_ttl_1h or not self._cache_1h
         need_4h = (now - self._last_refresh_4h) >= self.cache_ttl_4h or not self._cache_4h
@@ -92,6 +169,7 @@ class SharedCexOhlcvFeed:
             return
         async with self._refresh_lock:
             now = time.time()
+            await self._refresh_universe_if_needed(now)
             need_1h = (now - self._last_refresh_1h) >= self.cache_ttl_1h or not self._cache_1h
             need_4h = (now - self._last_refresh_4h) >= self.cache_ttl_4h or not self._cache_4h
             errors: list[str] = []
@@ -112,12 +190,12 @@ class SharedCexOhlcvFeed:
 
             tasks = []
             if need_1h:
-                for sym, pair in BINANCE_SYMBOLS:
+                for sym, pair in self._binance_pairs:
                     tasks.append(_load_one(sym, "binance", pair, "1h"))
                 for sym, inst in OKX_INSTRUMENTS:
                     tasks.append(_load_one(sym, "okx", inst, "1h"))
             if need_4h:
-                for sym, pair in BINANCE_SYMBOLS:
+                for sym, pair in self._binance_pairs:
                     tasks.append(_load_one(sym, "binance", pair, "4h"))
                 for sym, inst in OKX_INSTRUMENTS:
                     tasks.append(_load_one(sym, "okx", inst, "4h"))
@@ -145,6 +223,7 @@ class SharedCexOhlcvFeed:
                     "error": "; ".join(errors[:2]),
                     "items": n_items,
                     "regime": self.sol_regime,
+                    "universe_mode": "dynamic",
                 }
             elif errors:
                 self.health = {

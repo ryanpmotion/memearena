@@ -1023,3 +1023,19 @@ def test_smart_money_2h_convergence_and_anti_chase() -> None:
     assert len(buys) == 1
     assert buys[0].metadata["wallet_convergence"] == 2
     assert buys[0].confidence >= 0.90
+
+
+def test_dynamic_binance_pair_filter_excludes_stables_non_ascii_and_low_vol() -> None:
+    from src.strategies.cex_ohlcv_feed import filter_dynamic_binance_pairs
+
+    rows = [
+        {"symbol": "USDCUSDT", "quoteVolume": "900000000", "lastPrice": "1.0"},
+        {"symbol": "BTCUPUSDT", "quoteVolume": "50000000", "lastPrice": "10.0"},
+        {"symbol": "币安人生USDT", "quoteVolume": "15000000", "lastPrice": "0.2"},
+        {"symbol": "TINYUSDT", "quoteVolume": "500000", "lastPrice": "0.01"},
+        {"symbol": "PUMPUSDT", "quoteVolume": "45000000", "lastPrice": "0.005"},
+        {"symbol": "HYPEUSDT", "quoteVolume": "80000000", "lastPrice": "22.0"},
+        {"symbol": "SOXLBUSDT", "quoteVolume": "25000000", "lastPrice": "12.0"},
+    ]
+    out = filter_dynamic_binance_pairs(rows, min_quote_vol_usd=2_000_000.0, max_pairs=10)
+    assert out == [("HYPE", "HYPEUSDT"), ("PUMP", "PUMPUSDT")]
