@@ -19,6 +19,7 @@ from src.strategies.arena_v8_strategies import (
     RsiSwing4hStrategy,
 )
 from src.strategies.cex_ohlcv_feed import SharedCexOhlcvFeed
+from src.strategies.hyperliquid_feed import HyperliquidFeed
 from src.strategies.smart_money import SmartMoneyStrategy
 
 STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h", "smart_money")
@@ -35,6 +36,7 @@ class PaperTradingEngine:
         self.guardrails = RiskGuardrails(config.risk)
         self.market = LiveMarketClient()
         self.cex_feed = SharedCexOhlcvFeed(cache_ttl_1h=600.0, cache_ttl_4h=1800.0)
+        self.hl_feed = HyperliquidFeed(cache_ttl_seconds=300.0)
         self.rival_strategy = DonchKc4hStrategy(self.cex_feed)
         self.breakout_strategy = RsiSwing4hStrategy(self.cex_feed)
         self.pullback_strategy = NfiBull1hStrategy(self.cex_feed)
@@ -718,6 +720,12 @@ class PaperTradingEngine:
                 "SELECT COUNT(DISTINCT strategy) AS cnt FROM positions WHERE mint=?",
                 (signal.mint,),
             ).fetchone()
+            if signal.strategy in CHAMPION_CEX_STRATEGIES:
+                hl_ctx = self.hl_feed.get_ctx(signal.symbol)
+                if hl_ctx:
+                    signal.metadata["hl_funding_1h"] = hl_ctx["funding_rate_1h"]
+                    signal.metadata["hl_funding_apr_pct"] = hl_ctx["funding_apr_pct"]
+                    signal.metadata["hl_oi_usd"] = hl_ctx["open_interest_usd"]
             if holders and int(holders["cnt"]) >= self.cfg.risk.max_strategies_per_mint:
                 return
         if str(signal.mint).startswith("CEX:") and signal.strategy in CHAMPION_CEX_STRATEGIES:
@@ -804,6 +812,7 @@ class PaperTradingEngine:
             self.last_error = ""
             try:
                 self.sol_regime = await self.market.fetch_sol_regime()
+                await self.hl_feed.ensure_fresh()
                 social_task = self.rival_strategy.scan()
                 smart_task = self.smart_strategy.scan()
                 breakout_task = self.breakout_strategy.scan()
@@ -1073,6 +1082,7 @@ class PaperTradingEngine:
             "feeds": {
                 **self.market.health,
                 "cex_ohlcv_feed": self.cex_feed.health,
+                "hyperliquid_oi_funding": self.hl_feed.health,
                 **self.rival_strategy.health,
                 **self.breakout_strategy.health,
                 **self.pullback_strategy.health,

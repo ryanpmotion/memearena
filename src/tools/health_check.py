@@ -196,7 +196,7 @@ def analyze(
 
     # 2. Feed health checks (rugcheck is on-demand per candidate; Arena v8 uses zero-429 cex_ohlcv_feed)
     if "cex_ohlcv_feed" in feeds:
-        expected_ok_feeds = ("dexscreener", "rugcheck", "cex_ohlcv_feed", "donch_kc_4h_scan", "rsi_swing_4h_scan", "nfi_bull_1h_scan", "crash_bounce_1h_scan", "helius")
+        expected_ok_feeds = ("dexscreener", "rugcheck", "cex_ohlcv_feed", "hyperliquid_oi_funding", "donch_kc_4h_scan", "rsi_swing_4h_scan", "nfi_bull_1h_scan", "crash_bounce_1h_scan", "helius")
         periodic_feeds = {"dexscreener", "donch_kc_4h_scan", "rsi_swing_4h_scan", "nfi_bull_1h_scan", "crash_bounce_1h_scan"}
     else:
         expected_ok_feeds = ("dexscreener", "rugcheck", "geckoterminal_1h", "rsi_swing_scan", "bb_reclaim_scan", "pb_reclaim_scan", "helius")

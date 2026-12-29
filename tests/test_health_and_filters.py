@@ -962,3 +962,64 @@ def test_limit_shadow_maker_equity_tracks_fee_savings(tmp_path: Path) -> None:
     assert s["limit_fee_saved_usd"] > 0.0
     assert s["limit_shadow_equity_usd"] > s["equity_usd"]
     asyncio.run(eng.close())
+
+
+def test_hyperliquid_feed_parses_k_prefix_and_oi_usd() -> None:
+    from src.strategies.hyperliquid_feed import HyperliquidFeed
+
+    feed = HyperliquidFeed()
+    sample = [
+        {"universe": [{"name": "SOL"}, {"name": "kPEPE"}]},
+        [
+            {"funding": "0.0000125", "openInterest": "1000", "markPx": "60.0", "dayNtlVlm": "50000000"},
+            {"funding": "-0.00002", "openInterest": "1000000", "markPx": "0.004", "dayNtlVlm": "3000000"},
+        ],
+    ]
+    feed._markets = feed.parse_response(sample)
+    sol = feed.get_ctx("CEX:SOL")
+    pepe = feed.get_ctx("PEPE")
+    assert sol is not None and sol["open_interest_usd"] == 60000.0
+    assert pepe is not None and pepe["funding_rate_1h"] == -0.00002
+    assert pepe["open_interest_usd"] == 4000.0
+    assert feed.get_ctx("DOESNOTEXIST") is None
+
+
+def test_smart_money_2h_convergence_and_anti_chase() -> None:
+    from unittest.mock import MagicMock
+    from src.strategies.smart_money import SmartMoneyStrategy
+
+    mock_market = MagicMock()
+    mock_market.fetch_token_boosts = AsyncMock(return_value=[])
+    mock_market.fetch_token_profiles = AsyncMock(return_value=[])
+
+    strat = SmartMoneyStrategy(mock_market, wallets_path=Path("/tmp/no_wallets.json"), helius_api_key="k")
+    now = time.time()
+    strat._recent_buys_2h["MINT_A"] = {"W1": ("Wallet 1", now - 1800)}
+    strat._last_wallet_poll_ts = now  # skip live RPC
+    # Verify anti-chase blocks +20% 1h candle
+    pumped_mkt = TokenMarketData(
+        mint="MINT_A", symbol="AAA", name="AAA", price_usd=1.0, liquidity_usd=200_000.0,
+        price_change_1h_pct=20.0, price_change_5m_pct=2.0,
+    )
+    mock_market.fetch_tokens_market_data = AsyncMock(return_value={"MINT_A": pumped_mkt})
+    strat._poll_wallet_helius = AsyncMock(return_value=[
+        {"wallet": "W2", "label": "Wallet 2", "mint": "MINT_A", "side": "BUY", "amount": 100.0, "signature": "s2", "source": "helius_swap", "timestamp": now}
+    ])
+    strat._has_new_signature = AsyncMock(return_value=True)
+    strat._last_wallet_poll_ts = 0.0
+    strat.load_wallets = lambda: [{"address": "W2", "label": "Wallet 2", "enabled": True}]
+    sigs, _ = asyncio.run(strat.scan())
+    assert len([s for s in sigs if s.side == "BUY"]) == 0  # blocked by anti-chase
+
+    # Calm candle -> allowed with 2-wallet 2h convergence boost (conf >= 0.90)
+    calm_mkt = TokenMarketData(
+        mint="MINT_A", symbol="AAA", name="AAA", price_usd=1.0, liquidity_usd=200_000.0,
+        price_change_1h_pct=4.0, price_change_5m_pct=1.0,
+    )
+    mock_market.fetch_tokens_market_data = AsyncMock(return_value={"MINT_A": calm_mkt})
+    strat._last_wallet_poll_ts = 0.0
+    sigs2, _ = asyncio.run(strat.scan())
+    buys = [s for s in sigs2 if s.side == "BUY"]
+    assert len(buys) == 1
+    assert buys[0].metadata["wallet_convergence"] == 2
+    assert buys[0].confidence >= 0.90
