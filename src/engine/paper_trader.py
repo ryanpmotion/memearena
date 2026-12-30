@@ -529,6 +529,7 @@ class PaperTradingEngine:
             return 0
 
         mints = list({p["mint"] for p in positions if not str(p["mint"]).startswith("CEX:")})
+        cex_symbols = list({str(p["symbol"]).upper() for p in positions if str(p["mint"]).startswith("CEX:")})
         preferred_pairs: dict[str, str] = {}
         for p in positions:
             if str(p["mint"]).startswith("CEX:"):
@@ -546,6 +547,9 @@ class PaperTradingEngine:
             )
         else:
             market_map = {}
+        cex_live_prices: dict[str, float] = {}
+        if cex_symbols and hasattr(self.cex_feed, "fetch_live_prices"):
+            cex_live_prices = await self.cex_feed.fetch_live_prices(cex_symbols)
         now = time.time()
         rc = self.cfg.risk
         actions = 0
@@ -555,7 +559,9 @@ class PaperTradingEngine:
                 is_cex = str(pos["mint"]).startswith("CEX:")
                 if is_cex:
                     mkt = None
-                    cex_px = self.cex_feed.latest_price(str(pos["symbol"]))
+                    sym_u = str(pos["symbol"]).upper()
+                    live_px = float(cex_live_prices.get(sym_u) or 0.0)
+                    cex_px = live_px if live_px > 0 else self.cex_feed.latest_price(str(pos["symbol"]))
                     price = cex_px if cex_px > 0 else float(pos["current_price"])
                     liq = 5_000_000.0
                 else:

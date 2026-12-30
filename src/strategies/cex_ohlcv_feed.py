@@ -84,6 +84,7 @@ class SharedCexOhlcvFeed:
         self._cache_1h: dict[str, tuple[float, list[Bar]]] = {}
         self._cache_4h: dict[str, tuple[float, list[Bar]]] = {}
         self._ind_cache: dict[tuple[str, str], tuple[int, int, dict[str, list[float]]]] = {}
+        self._ticker_cache: tuple[float, dict[str, float]] = (0.0, {})
         self._last_refresh_1h = 0.0
         self._last_refresh_4h = 0.0
         self._refresh_lock = asyncio.Lock()
@@ -263,3 +264,42 @@ class SharedCexOhlcvFeed:
     def latest_price(self, symbol: str) -> float:
         bs = self.get_1h(symbol) or self.get_4h(symbol)
         return bs[-1].c if bs else 0.0
+
+    async def fetch_live_prices(self, symbols: list[str], ttl_sec: float = 6.0) -> dict[str, float]:
+        """Fetch real-time spot prices for open CEX positions in 1 keyless request.
+
+        Prevents stale 10m-cached 1h candle closes from causing stop-loss gap-downs
+        (e.g., -19.1% on a -12% SL) or missed intrabar SCALP_TP exits.
+        """
+        want = {str(s).upper().strip() for s in symbols if s}
+        if not want:
+            return {}
+        now = time.time()
+        cached_ts, cached_map = self._ticker_cache
+        if cached_map and (now - cached_ts) < ttl_sec:
+            return {s: cached_map[s] for s in want if s in cached_map}
+        try:
+            r = await self._client.get(
+                "https://data-api.binance.vision/api/v3/ticker/price",
+                timeout=6.0,
+            )
+            r.raise_for_status()
+            rows = r.json()
+            if isinstance(rows, list):
+                fresh: dict[str, float] = {}
+                for row in rows:
+                    sym = str(row.get("symbol") or "").upper()
+                    if not sym.endswith("USDT"):
+                        continue
+                    try:
+                        px = float(row.get("price") or 0.0)
+                    except (TypeError, ValueError):
+                        continue
+                    if px > 0:
+                        fresh[sym[:-4]] = px
+                if fresh:
+                    self._ticker_cache = (now, fresh)
+                    return {s: fresh[s] for s in want if s in fresh}
+        except Exception:
+            pass
+        return {s: cached_map[s] for s in want if s in cached_map}

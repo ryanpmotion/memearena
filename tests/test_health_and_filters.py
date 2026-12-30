@@ -1114,3 +1114,37 @@ def test_cex_ohlcv_feed_memoizes_indicators() -> None:
     bars_next = bars + [Bar(60 * 3600, 10.2, 10.8, 10.0, 10.6, 1500.0)]
     ind3 = feed.get_indicators("1h", "SOL", bars_next)
     assert ind3 is not ind1
+
+
+def test_cex_ohlcv_feed_fetch_live_prices_parses_and_caches() -> None:
+    import asyncio
+    from src.strategies.cex_ohlcv_feed import SharedCexOhlcvFeed
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            pass
+
+        def json(self) -> list[dict[str, str]]:
+            return [
+                {"symbol": "SUPERUSDT", "price": "0.0992"},
+                {"symbol": "WLDUSDT", "price": "0.2525"},
+                {"symbol": "SOLBTC", "price": "0.0012"},
+            ]
+
+    class _FakeClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def get(self, url: str, timeout: float = 6.0) -> _FakeResp:
+            self.calls += 1
+            return _FakeResp()
+
+    feed = SharedCexOhlcvFeed()
+    fake = _FakeClient()
+    feed._client = fake  # type: ignore[assignment]
+
+    p1 = asyncio.run(feed.fetch_live_prices(["SUPER", "WLD", "OKXONLY"]))
+    p2 = asyncio.run(feed.fetch_live_prices(["SUPER"]))
+    assert p1 == {"SUPER": 0.0992, "WLD": 0.2525}
+    assert p2 == {"SUPER": 0.0992}
+    assert fake.calls == 1
