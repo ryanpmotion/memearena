@@ -251,7 +251,10 @@ class MajorArenaEngine:
             day_key = time.strftime("%Y-%m-%d", time.gmtime(now))
             try:
                 await self.feed.ensure_fresh()
-                prices = self.feed.latest_prices()
+                if hasattr(self.feed, "fetch_live_prices"):
+                    prices = await self.feed.fetch_live_prices()
+                else:
+                    prices = self.feed.latest_prices()
                 regime = self.feed.btc_regime
 
                 if day_key != self._daily_key:

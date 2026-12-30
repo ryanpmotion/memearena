@@ -30,6 +30,7 @@ class MajorMarketFeed:
         self._client = httpx.AsyncClient(timeout=12.0, headers=HEADERS, follow_redirects=True)
         self._cache_1h: dict[str, list[Bar]] = {}
         self._cache_4h: dict[str, list[Bar]] = {}
+        self._ticker_cache: tuple[float, dict[str, float]] = (0.0, {})
         self._last_refresh_1h = 0.0
         self._last_refresh_4h = 0.0
         self._lock = asyncio.Lock()
@@ -157,3 +158,48 @@ class MajorMarketFeed:
 
     def latest_prices(self) -> dict[str, float]:
         return {sym: self.latest_price(sym) for sym in self.symbols()}
+
+    async def fetch_live_prices(self, ttl_sec: float = 10.0) -> dict[str, float]:
+        """Fetch real-time Binance Vision spot prices for all MajorArena coins in 1 call."""
+        base = self.latest_prices()
+        want = set(self.symbols())
+        if not want:
+            return base
+        now = time.time()
+        cached_ts, cached_map = self._ticker_cache
+        if cached_map and (now - cached_ts) < ttl_sec:
+            for s in want:
+                if s in cached_map:
+                    base[s] = cached_map[s]
+            return base
+        try:
+            r = await self._client.get(
+                "https://data-api.binance.vision/api/v3/ticker/price",
+                timeout=6.0,
+            )
+            r.raise_for_status()
+            rows = r.json()
+            if isinstance(rows, list):
+                fresh: dict[str, float] = {}
+                for row in rows:
+                    sym = str(row.get("symbol") or "").upper()
+                    if not sym.endswith("USDT"):
+                        continue
+                    try:
+                        px = float(row.get("price") or 0.0)
+                    except (TypeError, ValueError):
+                        continue
+                    if px > 0:
+                        fresh[sym[:-4]] = px
+                if fresh:
+                    self._ticker_cache = (now, fresh)
+                    for s in want:
+                        if s in fresh:
+                            base[s] = fresh[s]
+                    if fresh.get("BTC", 0.0) > 0:
+                        self.btc_price = fresh["BTC"]
+                    if fresh.get("PAXG", 0.0) > 0:
+                        self.paxg_price = fresh["PAXG"]
+        except Exception:
+            pass
+        return base
