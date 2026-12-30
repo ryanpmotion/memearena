@@ -278,7 +278,13 @@ def analyze(
             sev = "WARN" if (blocked_cnt > 0 or regime_name == "RISK_OFF" or is_1h_swing) else "CRITICAL"
             reason_hint = ""
             if is_1h_swing and blocked_cnt <= 5:
-                reason_hint = " Very few candidates reached guardrails — check 1h scan filters (LP>=$100k, low-fee DEXes, 1h OHLCV)."
+                if sname in ("donch_kc_4h", "nfi_bull_1h"):
+                    macro_reg = str(engine.get("macro_regime_v8") or "UNKNOWN")
+                    reason_hint = f" BULL-only CEX swing strategy waiting for regime/setup (macro_regime_v8={macro_reg})."
+                elif sname in ("rsi_swing_4h", "crash_bounce_1h"):
+                    reason_hint = " CEX swing strategy waiting for valid extreme setup."
+                else:
+                    reason_hint = " Very few candidates reached guardrails — check 1h scan filters (LP>=$100k, low-fee DEXes, 1h OHLCV)."
             elif sname == "mean_reversion" and blocked_cnt <= 5:
                 reason_hint = " Very few candidates even reached guardrails — check scan filters (1h flush -4.5%..-40%, 5m -0.5%..+30%, B/S>=1.05, LP>=$50k)."
             elif blocked_cnt > 0:
@@ -355,7 +361,11 @@ def analyze(
             if t.get("exit_reason") or str(t.get("side") or "").upper() == "SELL"
         ]
         if s_trades:
-            gross_wins = sum(float(t.get("pnl_usd") or 0.0) for t in s_trades if float(t.get("pnl_usd") or 0.0) > 0)
+            gross_wins = sum(
+                float(t.get("realized_pnl_usd") if t.get("realized_pnl_usd") is not None else (t.get("pnl_usd") or 0.0))
+                for t in s_trades
+                if float(t.get("realized_pnl_usd") if t.get("realized_pnl_usd") is not None else (t.get("pnl_usd") or 0.0)) > 0
+            )
             if gross_wins > 0 and (fees / gross_wins) > 0.25:
                 add(
                     "WARN",
@@ -376,6 +386,18 @@ def analyze(
                 return raw.split("(", 1)[0].strip() or "UNKNOWN"
 
             exit_counts = collections.Counter(_exit_tag(t) for t in s_trades)
+            winning_exit_tags = (
+                "PARTIAL_TP1",
+                "TAKE_PROFIT",
+                "TRAILING_STOP",
+                "SCALP_TP",
+                "RSI_4H_EXIT",
+                "CRASH_BOUNCE_EXIT",
+                "NFI_EXIT",
+                "NFI_TRAIL",
+                "CHANDELIER_TRAIL",
+                "DONCH_EXIT",
+            )
             if len(s_trades) >= 6:
                 for bad_exit in ("STALL_EXIT", "SMART_WALLET_EXIT"):
                     if exit_counts[bad_exit] / len(s_trades) >= 0.70:
@@ -385,7 +407,7 @@ def analyze(
                             f"{sname} exit skew: {exit_counts[bad_exit]}/{len(s_trades)} {bad_exit}",
                             f"Exit breakdown: {dict(exit_counts)}",
                         )
-                if exit_counts["PARTIAL_TP1"] == 0 and exit_counts["TAKE_PROFIT"] == 0 and exit_counts["TRAILING_STOP"] == 0:
+                if sum(exit_counts[tag] for tag in winning_exit_tags) == 0:
                     add(
                         "WARN",
                         sname,
@@ -396,7 +418,8 @@ def analyze(
             for t in s_trades:
                 ep = float(t.get("entry_price") or 0.0)
                 xp = float(t.get("exit_price") or 0.0)
-                pnl = float(t.get("pnl_usd") or 0.0)
+                raw_pnl = t.get("realized_pnl_usd") if t.get("realized_pnl_usd") is not None else t.get("pnl_usd")
+                pnl = float(raw_pnl or 0.0)
                 raw_reason = str(t.get("exit_reason") or t.get("reason") or "")
                 pnl_p = t.get("pnl_pct")
                 if pnl_p is None:
@@ -535,6 +558,7 @@ def analyze(
         "last_cycle_ts": last_cycle_ts,
         "last_cycle_duration_ms": last_cycle_ms,
         "sol_regime": sol_regime,
+        "macro_regime_v8": str(engine.get("macro_regime_v8") or "UNKNOWN"),
         "open_positions_total": len(positions),
         "closed_trades_total": len(trades),
         "strategies": strat_summary,
@@ -620,7 +644,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- **SOL Regime:** `{report['sol_regime'].get('regime', 'UNKNOWN')}` "
         f"(${report['sol_regime'].get('sol_price_usd', 0):.2f}, "
         f"1h `{report['sol_regime'].get('sol_1h_pct', 0)}%`, "
-        f"5m `{report['sol_regime'].get('sol_5m_pct', 0)}%`)",
+        f"5m `{report['sol_regime'].get('sol_5m_pct', 0)}%`) | "
+        f"**Macro v8:** `{report.get('macro_regime_v8', 'UNKNOWN')}`",
         "",
         "## Strategies",
         "| Strategy | Equity | Maker Eq | PnL | Open | Closed | Blocked | Fees | WR | PF | Expectancy | Max DD |",

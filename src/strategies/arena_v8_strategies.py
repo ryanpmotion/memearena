@@ -73,7 +73,10 @@ class _BaseChampionStrategy:
             if len(bars) < min_bars:
                 continue
             evaluated += 1
-            ind = build_indicators(bars)
+            if hasattr(self.feed, "get_indicators"):
+                ind = self.feed.get_indicators(self.TIMEFRAME, sym, bars)
+            else:
+                ind = build_indicators(bars)
             i = len(bars) - 1
             buy, sell, conf, reason, meta = self._evaluate(bars, ind, i, regime)
             if not buy and not sell:

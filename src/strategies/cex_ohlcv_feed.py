@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 
 from src.research.dataset_builder import BINANCE_SYMBOLS, OKX_INSTRUMENTS
-from src.research.lab_v7_tournament import Bar, build_sol_regime_map
+from src.research.lab_v7_tournament import Bar, build_indicators, build_sol_regime_map
 
 HEADERS = {"User-Agent": "MemeArenaEngine/8.0", "Accept": "application/json"}
 
@@ -83,6 +83,7 @@ class SharedCexOhlcvFeed:
         self._last_universe_refresh = 0.0
         self._cache_1h: dict[str, tuple[float, list[Bar]]] = {}
         self._cache_4h: dict[str, tuple[float, list[Bar]]] = {}
+        self._ind_cache: dict[tuple[str, str], tuple[int, int, dict[str, list[float]]]] = {}
         self._last_refresh_1h = 0.0
         self._last_refresh_4h = 0.0
         self._refresh_lock = asyncio.Lock()
@@ -241,6 +242,20 @@ class SharedCexOhlcvFeed:
     def get_4h(self, symbol: str) -> list[Bar]:
         item = self._cache_4h.get(symbol)
         return item[1] if item else []
+
+    def get_indicators(self, timeframe: str, symbol: str, bars: list[Bar]) -> dict[str, list[float]]:
+        """Memoize build_indicators() per (timeframe, symbol, last_bar_ts, len(bars))."""
+        if not bars:
+            return {}
+        key = (timeframe, symbol)
+        last_ts = int(bars[-1].ts)
+        n = len(bars)
+        cached = self._ind_cache.get(key)
+        if cached is not None and cached[0] == last_ts and cached[1] == n:
+            return cached[2]
+        ind = build_indicators(bars)
+        self._ind_cache[key] = (last_ts, n, ind)
+        return ind
 
     def all_symbols(self) -> list[str]:
         return sorted(set(self._cache_1h.keys()) | set(self._cache_4h.keys()))

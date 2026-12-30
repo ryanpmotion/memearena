@@ -1039,3 +1039,78 @@ def test_dynamic_binance_pair_filter_excludes_stables_non_ascii_and_low_vol() ->
     ]
     out = filter_dynamic_binance_pairs(rows, min_quote_vol_usd=2_000_000.0, max_pairs=10)
     assert out == [("HYPE", "HYPEUSDT"), ("PUMP", "PUMPUSDT")]
+
+
+def test_health_check_parses_realized_pnl_and_v8_winning_exits() -> None:
+    import time
+    from src.tools import health_check
+
+    now = time.time()
+    health = {"running": True, "cycle_count": 500}
+    trades = [
+        {"strategy": "scalp_5m_lab", "side": "SELL", "symbol": "HOME", "reason": "SCALP_TP (+5.49%)", "realized_pnl_usd": 0.42, "fee_usd": 0.03, "timestamp": now - 60},
+        {"strategy": "scalp_5m_lab", "side": "SELL", "symbol": "ZEC", "reason": "SCALP_TP (+1.97%)", "realized_pnl_usd": 0.14, "fee_usd": 0.03, "timestamp": now - 50},
+        {"strategy": "scalp_5m_lab", "side": "SELL", "symbol": "TAO", "reason": "SCALP_TP (+3.47%)", "realized_pnl_usd": 0.25, "fee_usd": 0.03, "timestamp": now - 40},
+        {"strategy": "scalp_5m_lab", "side": "SELL", "symbol": "WIF", "reason": "SCALP_TIME_60M (+0.02%)", "realized_pnl_usd": -0.05, "fee_usd": 0.03, "timestamp": now - 30},
+        {"strategy": "scalp_5m_lab", "side": "SELL", "symbol": "ORCA", "reason": "SCALP_TIME_60M (+0.04%)", "realized_pnl_usd": -0.06, "fee_usd": 0.03, "timestamp": now - 20},
+        {"strategy": "scalp_5m_lab", "side": "SELL", "symbol": "ACT", "reason": "SCALP_TIME_60M (-0.53%)", "realized_pnl_usd": -0.09, "fee_usd": 0.03, "timestamp": now - 10},
+    ]
+    state = {
+        "engine": {
+            "running": True,
+            "global_kill_switch": False,
+            "cycle_count": 500,
+            "last_cycle_ts": now - 5,
+            "last_cycle_duration_ms": 1200,
+            "macro_regime_v8": "CHOP",
+            "sol_regime": {"regime": "RISK_ON", "sol_price_usd": 60.0, "sol_1h_pct": 0.1, "sol_5m_pct": 0.05},
+        },
+        "feeds": {
+            k: {"status": "ok", "last_ok": now - 5, "error": ""}
+            for k in (
+                "dexscreener", "rugcheck", "cex_ohlcv_feed", "hyperliquid_oi_funding",
+                "donch_kc_4h_scan", "rsi_swing_4h_scan", "nfi_bull_1h_scan",
+                "crash_bounce_1h_scan", "scalp_5m_lab_scan", "helius",
+            )
+        },
+        "strategies": {
+            "scalp_5m_lab": {
+                "equity_usd": 100.61, "limit_shadow_equity_usd": 101.00, "limit_fee_saved_usd": 0.39,
+                "total_pnl_pct": 0.61, "closed_trades": 6, "open_positions_count": 0, "blocked_count": 0,
+                "total_fees_usd": 0.60, "win_rate_pct": 50.0, "profit_factor": 1.85,
+                "expectancy_usd": 0.10, "max_drawdown_pct": 0.2, "paused": False,
+            },
+            "nfi_bull_1h": {
+                "equity_usd": 100.0, "limit_shadow_equity_usd": 100.0, "limit_fee_saved_usd": 0.0,
+                "total_pnl_pct": 0.0, "closed_trades": 0, "open_positions_count": 0, "blocked_count": 0,
+                "total_fees_usd": 0.0, "win_rate_pct": 0.0, "profit_factor": 0.0,
+                "expectancy_usd": 0.0, "max_drawdown_pct": 0.0, "paused": False,
+            },
+        },
+        "positions": [],
+        "trades": trades,
+        "blocked_events": [],
+        "injection_alerts": [],
+        "wallets": [],
+        "recent_wallet_events": [],
+    }
+    report = health_check.analyze(health, state, None, "https://example.test")
+    titles = [f["title"] for f in report["findings"]]
+    assert not any("$0 gross wins" in t for t in titles), titles
+    assert not any("zero winning-target exits" in t for t in titles), titles
+    nfi_hint = next(f["detail"] for f in report["findings"] if "nfi_bull_1h" in f["title"])
+    assert "macro_regime_v8=CHOP" in nfi_hint
+
+
+def test_cex_ohlcv_feed_memoizes_indicators() -> None:
+    from src.research.lab_v7_tournament import Bar
+    from src.strategies.cex_ohlcv_feed import SharedCexOhlcvFeed
+
+    feed = SharedCexOhlcvFeed()
+    bars = [Bar(i * 3600, 10.0, 10.5, 9.8, 10.1 + (i % 5) * 0.1, 1000.0) for i in range(60)]
+    ind1 = feed.get_indicators("1h", "SOL", bars)
+    ind2 = feed.get_indicators("1h", "SOL", bars)
+    assert ind1 is ind2
+    bars_next = bars + [Bar(60 * 3600, 10.2, 10.8, 10.0, 10.6, 1500.0)]
+    ind3 = feed.get_indicators("1h", "SOL", bars_next)
+    assert ind3 is not ind1
