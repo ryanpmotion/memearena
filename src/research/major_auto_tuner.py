@@ -6,7 +6,8 @@ Completely separate from MemeArena's `src/research/auto_tuner.py` and
 Refreshes the 208-day 16-major Binance Vision 1h/4h dataset (optional `--refresh`),
 scores the 5 live `/major` strategies plus challengers at 0.10% CEX Maker RT,
 enforces strict anti-overfitting promotion gates (`N >= 25`, `PF >= 1.25`,
-`Ex2PF > 1.0`, `MaxDD <= 16%`), and writes `data/major_lab_leaderboard.json`.
+`Ex2PF > 1.0`, `MaxDD <= 16%`, plus Tier 1 `DSR`, `CSCV/PBO`, and rolling
+walk-forward), and writes `data/major_lab_leaderboard.json`.
 """
 from __future__ import annotations
 
@@ -21,11 +22,21 @@ from src.research.major_lab import (
     ensure_dataset,
     simulate_strategy,
 )
+from src.research.stats_rigor import (
+    append_trial_log,
+    build_daily_return_series,
+    cscv_pbo,
+    deflated_sharpe_ratio,
+    rolling_walk_forward,
+    sharpe_non_annualized,
+    total_logged_trials,
+)
 
 LEADERBOARD_PATH = Path("data/major_lab_leaderboard.json")
+MAJOR_HISTORICAL_TRIALS_FLOOR = 30
 
 
-def evaluate_major_tournament(refresh: bool = False) -> dict[str, Any]:
+def evaluate_major_tournament(refresh: bool = False, *, record_trials: bool = True) -> dict[str, Any]:
     dataset = ensure_dataset(refresh=refresh, total_bars=5000)
     btc = dataset["BTC"]
     regime_map = build_btc_regime_map(btc)
@@ -75,23 +86,57 @@ def evaluate_major_tournament(refresh: bool = False) -> dict[str, Any]:
         )),
     ]
 
+    if record_trials:
+        n_trials = max(
+            total_logged_trials("major_arena", baseline_floor=MAJOR_HISTORICAL_TRIALS_FLOOR),
+            append_trial_log("major_arena", len(specs), note="major_auto_tuner weekly tournament"),
+        )
+    else:
+        n_trials = total_logged_trials("major_arena", baseline_floor=MAJOR_HISTORICAL_TRIALS_FLOOR)
+
     rows: list[dict[str, Any]] = []
+    daily_map: dict[str, list[float]] = {}
+    trade_meta: dict[str, tuple[list[dict[str, Any]], float, float]] = {}
     for name, is_live, tf, direction, sl, mh, fn in specs:
         res = simulate_strategy(
             name, dataset, regime_map, fn,
-            timeframe=tf, direction=direction, sl_pct=sl, max_hold_bars=mh, rt_cost_pct=0.0010,
+            timeframe=tf, direction=direction, sl_pct=sl, max_hold_bars=mh,
+            rt_cost_pct=0.0010, include_trades=True,
         )
+        trades = res.pop("_trades", [])
+        s_ts = res.pop("_start_ts", btc[0].ts)
+        e_ts = res.pop("_end_ts", btc[-1].ts)
+        daily_map[name] = build_daily_return_series(trades, s_ts, e_ts, starting_eq=100.0)
+        trade_meta[name] = (trades, s_ts, e_ts)
+        res["live"] = is_live
+        rows.append(res)
+
+    trial_srs = [sharpe_non_annualized(arr) for arr in daily_map.values()]
+    pbo_info = cscv_pbo(daily_map, n_partitions=8)
+
+    for res in rows:
+        name = res["name"]
+        trades, s_ts, e_ts = trade_meta[name]
+        dsr = deflated_sharpe_ratio(daily_map[name], n_trials, trial_srs=trial_srs)
+        wf = rolling_walk_forward(trades, s_ts, e_ts, window_days=60.0, step_days=20.0)
         promoted = (
             res["n"] >= 25
             and res["pf"] >= 1.25
             and res["ex2_pf"] > 1.0
             and res["max_dd_pct"] <= 16.0
         )
-        res["live"] = is_live
+        rigor_promoted = (
+            promoted
+            and dsr["dsr"] >= 0.90
+            and wf["pass_ratio"] >= 0.60
+            and (pbo_info["pbo"] is None or pbo_info["pbo"] <= 0.35)
+        )
         res["promoted"] = promoted
-        rows.append(res)
+        res["rigor_promoted"] = rigor_promoted
+        res["dsr"] = dsr
+        res["walk_forward"] = wf
 
-    rows.sort(key=lambda r: (r["promoted"], r["ex2_pf"], r["pf"], r["net_usd"]), reverse=True)
+    rows.sort(key=lambda r: (r["rigor_promoted"], r["promoted"], r["dsr"]["dsr"], r["ex2_pf"], r["pf"]), reverse=True)
 
     live_rows = [r for r in rows if r["live"]]
     days = live_rows[0]["days"] if live_rows else round(len(btc) / 24.0, 1)
@@ -102,8 +147,10 @@ def evaluate_major_tournament(refresh: bool = False) -> dict[str, Any]:
         "updated_at": time.time(),
         "assets": len(dataset),
         "days": days,
+        "num_trials_accounted": n_trials,
         "cost_model": "0.10% RT (5 bps/leg CEX Maker/Limit)",
         "btc_regimes": reg_counts,
+        "pbo": pbo_info,
         "leaderboard": rows,
         "live_combined_net_usd": round(comb_net, 2),
         "live_pct_per_day": round(comb_pct_day, 4),
@@ -115,21 +162,28 @@ def evaluate_major_tournament(refresh: bool = False) -> dict[str, Any]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="MajorArena weekly self-improvement tournament")
     parser.add_argument("--refresh", action="store_true", help="Refresh 208d Binance Vision 1h dataset")
+    parser.add_argument("--no-log-trials", action="store_true", help="Do not append to data/trials_log.jsonl")
     args = parser.parse_args()
 
-    res = evaluate_major_tournament(refresh=args.refresh)
+    res = evaluate_major_tournament(refresh=args.refresh, record_trials=not args.no_log_trials)
     LEADERBOARD_PATH.parent.mkdir(parents=True, exist_ok=True)
     LEADERBOARD_PATH.write_text(json.dumps(res, indent=2), encoding="utf-8")
 
-    print(f"Saved {LEADERBOARD_PATH} ({res['assets']} majors, {res['days']}d, {res['cost_model']})")
+    print(
+        f"Saved {LEADERBOARD_PATH} ({res['assets']} majors, {res['days']}d, "
+        f"N_trials={res['num_trials_accounted']}, PBO={res['pbo'].get('pbo')})"
+    )
     print("\nMajorArena Leaderboard (0.10% Maker RT):")
     for r in res["leaderboard"]:
-        badge = "PROMOTE" if r["promoted"] else "WATCH"
+        badge = "RIGOR" if r["rigor_promoted"] else ("PROMOTE" if r["promoted"] else "WATCH")
         tag = "LIVE" if r["live"] else "CHAL"
+        dsr = r["dsr"]["dsr"]
+        wf = r["walk_forward"]
         print(
             f"  [{badge:7s}|{tag}] {r['name']:22s} {r['direction']:5s} "
             f"N={r['n']:3d} PF={r['pf']:.2f} Ex2PF={r['ex2_pf']:.2f} "
-            f"Net=${r['net_usd']:+6.2f} DD={r['max_dd_pct']:4.1f}% WR={r['wr_pct']:4.1f}%"
+            f"Net=${r['net_usd']:+6.2f} DD={r['max_dd_pct']:4.1f}% DSR={dsr:.2f} "
+            f"WF={wf['profitable_windows']}/{wf['active_windows']}"
         )
     print(
         f"\nLive 5-Sleeve Combined: Net=${res['live_combined_net_usd']:+.2f} on $500 "

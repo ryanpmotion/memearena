@@ -1,69 +1,41 @@
 {
-  "updated_at": 1798497948.577047,
+  "updated_at": 1798587920.7053661,
   "assets": 27,
   "days": 208.2,
+  "num_trials_accounted": 55,
   "dex_cost_model": "0.25% swap + 0.20% slip + $0.01 gas per leg (~0.90% RT)",
   "limit_cost_model": "0.10% fee + 0.05% slip + $0.00 gas per leg (~0.30% RT)",
+  "dex_pbo": {
+    "pbo": 0.9571,
+    "n_splits": 70,
+    "n_partitions": 8,
+    "n_strategies": 4,
+    "median_logit": -1.3863,
+    "best_is_share": {
+      "donch_kc_4h": 0.3,
+      "rsi_swing_4h": 0.257,
+      "nfi_bull_1h": 0.0,
+      "sma_ewo_bull_1h": 0.443
+    }
+  },
+  "limit_pbo": {
+    "pbo": 0.3,
+    "n_splits": 70,
+    "n_partitions": 8,
+    "n_strategies": 4,
+    "median_logit": 0.4055,
+    "best_is_share": {
+      "donch_kc_4h": 0.0,
+      "rsi_swing_4h": 0.329,
+      "nfi_bull_1h": 0.0,
+      "sma_ewo_bull_1h": 0.671
+    }
+  },
   "dex_leaderboard": [
-    {
-      "strategy": "donch_kc_4h",
-      "promoted": true,
-      "full": {
-        "n": 90,
-        "wr": 47.77777777777778,
-        "net": 11.882323968170152,
-        "gross": 20.253464558684232,
-        "fees": 8.37114059051408,
-        "pf": 1.5648093878115368,
-        "exp": 0.13202582186855724,
-        "drag": 22.457183509510255,
-        "dd": 5.444792240679941,
-        "pct_day": 0.05705797823851213
-      },
-      "ex_top2": {
-        "n": 85,
-        "wr": 47.05882352941176,
-        "net": 6.9355782152312555,
-        "gross": 14.822278468338782,
-        "fees": 7.886700253107525,
-        "pf": 1.344776124553541,
-        "exp": 0.08159503782625006,
-        "drag": 25.380909052471353,
-        "dd": 6.262582765037994,
-        "pct_day": 0.0333040970719388
-      }
-    },
-    {
-      "strategy": "nfi_bull_1h",
-      "promoted": true,
-      "full": {
-        "n": 21,
-        "wr": 80.95238095238095,
-        "net": 1.880113345612937,
-        "gross": 3.829345399912544,
-        "fees": 1.9492320542996067,
-        "pf": 1.7236994771251368,
-        "exp": 0.08952920693394939,
-        "drag": 32.1160178876571,
-        "dd": 1.1462786534581375,
-        "pct_day": 0.009028155321070527
-      },
-      "ex_top2": {
-        "n": 18,
-        "wr": 77.77777777777779,
-        "net": 0.59665629726856,
-        "gross": 2.2628390730974988,
-        "fees": 1.666182775828939,
-        "pf": 1.2296669247969758,
-        "exp": 0.033147572070475556,
-        "drag": 37.00293856344221,
-        "dd": 1.148657226471539,
-        "pct_day": 0.002865096265395246
-      }
-    },
     {
       "strategy": "rsi_swing_4h",
       "promoted": true,
+      "rigor_promoted": false,
       "full": {
         "n": 270,
         "wr": 51.48148148148148,
@@ -87,11 +59,124 @@
         "drag": 32.92232430866239,
         "dd": 17.218436787401092,
         "pct_day": 0.00199544914150193
+      },
+      "dsr": {
+        "dsr": 0.5601,
+        "sr": 0.0561,
+        "annualized_sr": 1.071,
+        "sr0_threshold": 0.0463,
+        "num_trials": 55,
+        "trial_sr_std": 0.02,
+        "skew": 2.904,
+        "kurtosis": 45.428,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 8,
+        "profitable_windows": 2,
+        "pass_ratio": 0.25,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
+    },
+    {
+      "strategy": "donch_kc_4h",
+      "promoted": true,
+      "rigor_promoted": false,
+      "full": {
+        "n": 90,
+        "wr": 47.77777777777778,
+        "net": 11.882323968170152,
+        "gross": 20.253464558684232,
+        "fees": 8.37114059051408,
+        "pf": 1.5648093878115368,
+        "exp": 0.13202582186855724,
+        "drag": 22.457183509510255,
+        "dd": 5.444792240679941,
+        "pct_day": 0.05705797823851213
+      },
+      "ex_top2": {
+        "n": 85,
+        "wr": 47.05882352941176,
+        "net": 6.9355782152312555,
+        "gross": 14.822278468338782,
+        "fees": 7.886700253107525,
+        "pf": 1.344776124553541,
+        "exp": 0.08159503782625006,
+        "drag": 25.380909052471353,
+        "dd": 6.262582765037994,
+        "pct_day": 0.0333040970719388
+      },
+      "dsr": {
+        "dsr": 0.4877,
+        "sr": 0.0446,
+        "annualized_sr": 0.853,
+        "sr0_threshold": 0.0463,
+        "num_trials": 55,
+        "trial_sr_std": 0.02,
+        "skew": 11.49,
+        "kurtosis": 153.511,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 7,
+        "profitable_windows": 5,
+        "pass_ratio": 0.714,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
+    },
+    {
+      "strategy": "nfi_bull_1h",
+      "promoted": true,
+      "rigor_promoted": false,
+      "full": {
+        "n": 21,
+        "wr": 80.95238095238095,
+        "net": 1.880113345612937,
+        "gross": 3.829345399912544,
+        "fees": 1.9492320542996067,
+        "pf": 1.7236994771251368,
+        "exp": 0.08952920693394939,
+        "drag": 32.1160178876571,
+        "dd": 1.1462786534581375,
+        "pct_day": 0.009028155321070527
+      },
+      "ex_top2": {
+        "n": 18,
+        "wr": 77.77777777777779,
+        "net": 0.59665629726856,
+        "gross": 2.2628390730974988,
+        "fees": 1.666182775828939,
+        "pf": 1.2296669247969758,
+        "exp": 0.033147572070475556,
+        "drag": 37.00293856344221,
+        "dd": 1.148657226471539,
+        "pct_day": 0.002865096265395246
+      },
+      "dsr": {
+        "dsr": 0.4573,
+        "sr": 0.0401,
+        "annualized_sr": 0.765,
+        "sr0_threshold": 0.0463,
+        "num_trials": 55,
+        "trial_sr_std": 0.02,
+        "skew": 8.65,
+        "kurtosis": 108.506,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 5,
+        "profitable_windows": 4,
+        "pass_ratio": 0.8,
+        "window_days": 60.0,
+        "step_days": 20.0
       }
     },
     {
       "strategy": "sma_ewo_bull_1h",
       "promoted": false,
+      "rigor_promoted": false,
       "full": {
         "n": 24,
         "wr": 66.66666666666666,
@@ -115,6 +200,24 @@
         "drag": 66.29341202908607,
         "dd": 1.597962765026604,
         "pct_day": -0.0009289962684255412
+      },
+      "dsr": {
+        "dsr": 0.4515,
+        "sr": 0.0364,
+        "annualized_sr": 0.695,
+        "sr0_threshold": 0.0463,
+        "num_trials": 55,
+        "trial_sr_std": 0.02,
+        "skew": -8.972,
+        "kurtosis": 124.047,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 8,
+        "profitable_windows": 7,
+        "pass_ratio": 0.875,
+        "window_days": 60.0,
+        "step_days": 20.0
       }
     }
   ],
@@ -122,6 +225,7 @@
     {
       "strategy": "sma_ewo_bull_1h",
       "promoted": true,
+      "rigor_promoted": false,
       "full": {
         "n": 24,
         "wr": 70.83333333333334,
@@ -145,67 +249,30 @@
         "drag": 16.729923922292944,
         "dd": 1.0567665364741152,
         "pct_day": 0.005868240754560516
-      }
-    },
-    {
-      "strategy": "nfi_bull_1h",
-      "promoted": true,
-      "full": {
-        "n": 21,
-        "wr": 80.95238095238095,
-        "net": 3.3196013818126753,
-        "gross": 3.829345399912544,
-        "fees": 0.5097440180998688,
-        "pf": 2.423109173216901,
-        "exp": 0.15807625627679406,
-        "drag": 8.39866549870788,
-        "dd": 0.9423333222935015,
-        "pct_day": 0.01594046281782797
       },
-      "ex_top2": {
-        "n": 18,
-        "wr": 77.77777777777779,
-        "net": 1.8274448144878526,
-        "gross": 2.2628390730974988,
-        "fees": 0.43539425860964626,
-        "pf": 1.7834234234549056,
-        "exp": 0.10152471191599181,
-        "drag": 9.669327540727293,
-        "dd": 0.9449226964055939,
-        "pct_day": 0.008775245207624741
-      }
-    },
-    {
-      "strategy": "donch_kc_4h",
-      "promoted": true,
-      "full": {
-        "n": 90,
-        "wr": 52.22222222222223,
-        "net": 18.063084361846204,
-        "gross": 20.253464558684232,
-        "fees": 2.1903801968380265,
-        "pf": 2.002997130274205,
-        "exp": 0.20070093735384673,
-        "drag": 5.876113237391938,
-        "dd": 4.259087727508707,
-        "pct_day": 0.08673749993683652
+      "dsr": {
+        "dsr": 0.7184,
+        "sr": 0.1238,
+        "annualized_sr": 2.365,
+        "sr0_threshold": 0.0769,
+        "num_trials": 55,
+        "trial_sr_std": 0.0333,
+        "skew": -1.554,
+        "kurtosis": 46.873,
+        "n_obs": 209
       },
-      "ex_top2": {
-        "n": 85,
-        "wr": 50.588235294117645,
-        "net": 12.760045050636274,
-        "gross": 14.822278468338782,
-        "fees": 2.062233417702508,
-        "pf": 1.7412251027210235,
-        "exp": 0.1501181770663091,
-        "drag": 6.636661358982285,
-        "dd": 4.386066813293152,
-        "pct_day": 0.06127272533318739
+      "walk_forward": {
+        "active_windows": 8,
+        "profitable_windows": 8,
+        "pass_ratio": 1.0,
+        "window_days": 60.0,
+        "step_days": 20.0
       }
     },
     {
       "strategy": "rsi_swing_4h",
       "promoted": true,
+      "rigor_promoted": false,
       "full": {
         "n": 270,
         "wr": 57.77777777777777,
@@ -229,6 +296,118 @@
         "drag": 8.599366606010216,
         "dd": 10.588411122955115,
         "pct_day": 0.08167191234645797
+      },
+      "dsr": {
+        "dsr": 0.7147,
+        "sr": 0.1106,
+        "annualized_sr": 2.114,
+        "sr0_threshold": 0.0769,
+        "num_trials": 55,
+        "trial_sr_std": 0.0333,
+        "skew": 3.613,
+        "kurtosis": 44.975,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 8,
+        "profitable_windows": 6,
+        "pass_ratio": 0.75,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
+    },
+    {
+      "strategy": "donch_kc_4h",
+      "promoted": true,
+      "rigor_promoted": false,
+      "full": {
+        "n": 90,
+        "wr": 52.22222222222223,
+        "net": 18.063084361846204,
+        "gross": 20.253464558684232,
+        "fees": 2.1903801968380265,
+        "pf": 2.002997130274205,
+        "exp": 0.20070093735384673,
+        "drag": 5.876113237391938,
+        "dd": 4.259087727508707,
+        "pct_day": 0.08673749993683652
+      },
+      "ex_top2": {
+        "n": 85,
+        "wr": 50.588235294117645,
+        "net": 12.760045050636274,
+        "gross": 14.822278468338782,
+        "fees": 2.062233417702508,
+        "pf": 1.7412251027210235,
+        "exp": 0.1501181770663091,
+        "drag": 6.636661358982285,
+        "dd": 4.386066813293152,
+        "pct_day": 0.06127272533318739
+      },
+      "dsr": {
+        "dsr": 0.37,
+        "sr": 0.062,
+        "annualized_sr": 1.185,
+        "sr0_threshold": 0.0769,
+        "num_trials": 55,
+        "trial_sr_std": 0.0333,
+        "skew": 11.744,
+        "kurtosis": 155.507,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 7,
+        "profitable_windows": 5,
+        "pass_ratio": 0.714,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
+    },
+    {
+      "strategy": "nfi_bull_1h",
+      "promoted": true,
+      "rigor_promoted": false,
+      "full": {
+        "n": 21,
+        "wr": 80.95238095238095,
+        "net": 3.3196013818126753,
+        "gross": 3.829345399912544,
+        "fees": 0.5097440180998688,
+        "pf": 2.423109173216901,
+        "exp": 0.15807625627679406,
+        "drag": 8.39866549870788,
+        "dd": 0.9423333222935015,
+        "pct_day": 0.01594046281782797
+      },
+      "ex_top2": {
+        "n": 18,
+        "wr": 77.77777777777779,
+        "net": 1.8274448144878526,
+        "gross": 2.2628390730974988,
+        "fees": 0.43539425860964626,
+        "pf": 1.7834234234549056,
+        "exp": 0.10152471191599181,
+        "drag": 9.669327540727293,
+        "dd": 0.9449226964055939,
+        "pct_day": 0.008775245207624741
+      },
+      "dsr": {
+        "dsr": 0.358,
+        "sr": 0.0588,
+        "annualized_sr": 1.124,
+        "sr0_threshold": 0.0769,
+        "num_trials": 55,
+        "trial_sr_std": 0.0333,
+        "skew": 10.065,
+        "kurtosis": 125.74,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 5,
+        "profitable_windows": 4,
+        "pass_ratio": 0.8,
+        "window_days": 60.0,
+        "step_days": 20.0
       }
     }
   ],

@@ -310,6 +310,7 @@ def simulate_strategy(
     max_hold_bars: int = 36,
     rt_cost_pct: float = 0.0010,  # 0.10% round-trip (5 bps/leg CEX maker/limit)
     exclude_paxg: bool = False,
+    include_trades: bool = False,
 ) -> dict[str, Any]:
     trades: list[dict[str, Any]] = []
     min_ts = min(b[0].ts for b in dataset.values())
@@ -418,6 +419,7 @@ def simulate_strategy(
         "oos_net": round(oos_net, 2),
         "oos_pf": round(oos_pf, 2),
         "max_dd_pct": round(max_dd, 2),
+        **({"_trades": trades, "_start_ts": min_ts, "_end_ts": max_ts} if include_trades else {}),
         "fee_drag_pct": round(fee_drag, 1),
         "pct_per_day_raw": round(pct_per_day, 4),
         "days": round(days, 1),

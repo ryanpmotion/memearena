@@ -980,7 +980,7 @@ class PaperTradingEngine:
                 gross_loss = sum(loss_pnls)
                 avg_win = round(gross_win / len(win_pnls), 2) if win_pnls else 0.0
                 avg_loss = round(gross_loss / len(loss_pnls), 2) if loss_pnls else 0.0
-                profit_factor = round(gross_win / gross_loss, 2) if gross_loss > 0 else (round(gross_win, 2) if gross_win > 0 else 0.0)
+                profit_factor = round(gross_win / gross_loss, 2) if gross_loss > 0 else (99.0 if gross_win > 0 else 0.0)
                 reward_risk = round(avg_win / avg_loss, 2) if avg_loss > 0 else 0.0
                 expectancy_usd = round(sum(pnl_list) / total_closed, 3) if total_closed else 0.0
 

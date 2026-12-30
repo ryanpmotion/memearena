@@ -1,12 +1,30 @@
 {
-  "updated_at": 1798578809.535784,
+  "updated_at": 1798587921.876085,
   "assets": 16,
   "days": 208.2,
+  "num_trials_accounted": 30,
   "cost_model": "0.10% RT (5 bps/leg CEX Maker/Limit)",
   "btc_regimes": {
     "BULL": 1528,
     "CHOP": 1410,
     "BEAR": 2061
+  },
+  "pbo": {
+    "pbo": 0.9,
+    "n_splits": 70,
+    "n_partitions": 8,
+    "n_strategies": 8,
+    "median_logit": -1.2528,
+    "best_is_share": {
+      "donch_kc_4h_bull": 0.5,
+      "donch_turtle_4h_bull": 0.0,
+      "connors_rsi2_4h_bull": 0.229,
+      "ema_pullback_4h_bull": 0.0,
+      "short_ema_pb_4h_bear": 0.129,
+      "ema_pullback_4h_nb": 0.0,
+      "short_st_4h_bear": 0.0,
+      "chop_bb_z_4h": 0.143
+    }
   },
   "leaderboard": [
     {
@@ -30,7 +48,26 @@
       "pct_per_day_raw": 0.1279,
       "days": 208.2,
       "live": true,
-      "promoted": true
+      "promoted": true,
+      "rigor_promoted": false,
+      "dsr": {
+        "dsr": 0.7581,
+        "sr": 0.1179,
+        "annualized_sr": 2.252,
+        "sr0_threshold": 0.0857,
+        "num_trials": 30,
+        "trial_sr_std": 0.0413,
+        "skew": 6.174,
+        "kurtosis": 49.468,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 7,
+        "profitable_windows": 3,
+        "pass_ratio": 0.429,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
     },
     {
       "name": "donch_turtle_4h_bull",
@@ -53,7 +90,26 @@
       "pct_per_day_raw": 0.1418,
       "days": 208.2,
       "live": true,
-      "promoted": true
+      "promoted": true,
+      "rigor_promoted": false,
+      "dsr": {
+        "dsr": 0.6247,
+        "sr": 0.1004,
+        "annualized_sr": 1.918,
+        "sr0_threshold": 0.0857,
+        "num_trials": 30,
+        "trial_sr_std": 0.0413,
+        "skew": 7.021,
+        "kurtosis": 61.084,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 7,
+        "profitable_windows": 3,
+        "pass_ratio": 0.429,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
     },
     {
       "name": "connors_rsi2_4h_bull",
@@ -76,7 +132,26 @@
       "pct_per_day_raw": 0.0385,
       "days": 208.2,
       "live": true,
-      "promoted": true
+      "promoted": true,
+      "rigor_promoted": false,
+      "dsr": {
+        "dsr": 0.4702,
+        "sr": 0.0804,
+        "annualized_sr": 1.535,
+        "sr0_threshold": 0.0857,
+        "num_trials": 30,
+        "trial_sr_std": 0.0413,
+        "skew": 0.136,
+        "kurtosis": 32.272,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 8,
+        "profitable_windows": 7,
+        "pass_ratio": 0.875,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
     },
     {
       "name": "short_ema_pb_4h_bear",
@@ -99,7 +174,26 @@
       "pct_per_day_raw": 0.0687,
       "days": 208.2,
       "live": true,
-      "promoted": true
+      "promoted": true,
+      "rigor_promoted": false,
+      "dsr": {
+        "dsr": 0.2907,
+        "sr": 0.0526,
+        "annualized_sr": 1.006,
+        "sr0_threshold": 0.0857,
+        "num_trials": 30,
+        "trial_sr_std": 0.0413,
+        "skew": 5.494,
+        "kurtosis": 50.552,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 8,
+        "profitable_windows": 2,
+        "pass_ratio": 0.25,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
     },
     {
       "name": "ema_pullback_4h_bull",
@@ -122,7 +216,26 @@
       "pct_per_day_raw": 0.04,
       "days": 208.2,
       "live": true,
-      "promoted": true
+      "promoted": true,
+      "rigor_promoted": false,
+      "dsr": {
+        "dsr": 0.2755,
+        "sr": 0.0467,
+        "annualized_sr": 0.891,
+        "sr0_threshold": 0.0857,
+        "num_trials": 30,
+        "trial_sr_std": 0.0413,
+        "skew": 2.608,
+        "kurtosis": 22.742,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 7,
+        "profitable_windows": 4,
+        "pass_ratio": 0.571,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
     },
     {
       "name": "ema_pullback_4h_nb",
@@ -145,7 +258,26 @@
       "pct_per_day_raw": 0.0377,
       "days": 208.2,
       "live": false,
-      "promoted": false
+      "promoted": false,
+      "rigor_promoted": false,
+      "dsr": {
+        "dsr": 0.2446,
+        "sr": 0.0388,
+        "annualized_sr": 0.742,
+        "sr0_threshold": 0.0857,
+        "num_trials": 30,
+        "trial_sr_std": 0.0413,
+        "skew": 1.394,
+        "kurtosis": 20.525,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 8,
+        "profitable_windows": 3,
+        "pass_ratio": 0.375,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
     },
     {
       "name": "chop_bb_z_4h",
@@ -168,7 +300,26 @@
       "pct_per_day_raw": 0.0023,
       "days": 208.2,
       "live": false,
-      "promoted": false
+      "promoted": false,
+      "rigor_promoted": false,
+      "dsr": {
+        "dsr": 0.1339,
+        "sr": 0.0092,
+        "annualized_sr": 0.176,
+        "sr0_threshold": 0.0857,
+        "num_trials": 30,
+        "trial_sr_std": 0.0413,
+        "skew": 1.299,
+        "kurtosis": 52.062,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 8,
+        "profitable_windows": 5,
+        "pass_ratio": 0.625,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
     },
     {
       "name": "short_st_4h_bear",
@@ -191,7 +342,26 @@
       "pct_per_day_raw": 0.0014,
       "days": 208.2,
       "live": false,
-      "promoted": false
+      "promoted": false,
+      "rigor_promoted": false,
+      "dsr": {
+        "dsr": 0.111,
+        "sr": 0.0015,
+        "annualized_sr": 0.028,
+        "sr0_threshold": 0.0857,
+        "num_trials": 30,
+        "trial_sr_std": 0.0413,
+        "skew": 7.858,
+        "kurtosis": 103.073,
+        "n_obs": 209
+      },
+      "walk_forward": {
+        "active_windows": 8,
+        "profitable_windows": 1,
+        "pass_ratio": 0.125,
+        "window_days": 60.0,
+        "step_days": 20.0
+      }
     }
   ],
   "live_combined_net_usd": 86.8,
