@@ -102,10 +102,16 @@ def analyze(
     now = time.time()
     findings: list[dict[str, str]] = []
 
-    def add(severity: str, category: str, title: str, detail: str) -> None:
-        findings.append(
-            {"severity": severity, "category": category, "title": title, "detail": detail}
-        )
+    def add(severity: str, category: str, title: str, detail: str, key: str | None = None) -> None:
+        item: dict[str, str] = {
+            "severity": severity,
+            "category": category,
+            "title": title,
+            "detail": detail,
+        }
+        if key:
+            item["_key"] = key
+        findings.append(item)
 
     engine = state.get("engine") or {}
     feeds = state.get("feeds") or {}
@@ -269,6 +275,7 @@ def analyze(
                 sname,
                 f"{sname} profitable on Maker ({maker_eq:.2f}) but losing on DEX ({eq:.2f})",
                 f"AMM swap fees ate ${fee_saved:.2f} over {closed} trades — execute on CEX/Hyperliquid maker only.",
+                key=f"WARN:{sname}:maker_vs_dex_gap",
             )
 
         # Not moving / not trading detection (4h/1h regime-gated swing strategies intentionally wait in CHOP/BEAR)
@@ -294,6 +301,7 @@ def analyze(
                 sname,
                 f"{sname} has 0 trades & 0 open positions after {cycle_count} cycles",
                 f"Strategy is not trading.{reason_hint}",
+                key=f"{sev}:{sname}:zero_trades",
             )
 
         if prev is not None and not is_1h_swing:
@@ -334,7 +342,13 @@ def analyze(
             add("WARN", sname, f"{sname} elevated drawdown", f"max_drawdown_pct={dd:.2f}%, equity=${eq:.2f}.")
 
         if consec_losses >= 4:
-            add("WARN", sname, f"{sname} hit {consec_losses} consecutive losses", "Cooldown protection may be active.")
+            add(
+                "WARN",
+                sname,
+                f"{sname} hit {consec_losses} consecutive losses",
+                "Cooldown protection may be active.",
+                key=f"WARN:{sname}:consec_losses",
+            )
 
         if closed >= 5:
             if exp < 0:
@@ -343,6 +357,7 @@ def analyze(
                     sname,
                     f"{sname} negative expectancy (${exp:.3f}/trade)",
                     f"{closed} closed trades, WR={wr:.1f}%, PF={pf:.2f}, PnL={pnl_pct:+.2f}%.",
+                    key=f"WARN:{sname}:negative_expectancy",
                 )
             if pf > 0 and pf < 1.0:
                 add(
@@ -350,6 +365,7 @@ def analyze(
                     sname,
                     f"{sname} profit factor < 1.0 ({pf:.2f})",
                     f"Gross losses exceed gross wins over {closed} trades.",
+                    key=f"WARN:{sname}:pf_below_1",
                 )
 
         # Deep trade-level checks (fees, exit mix, green-turned-red, gap-downs)
@@ -372,6 +388,7 @@ def analyze(
                     sname,
                     f"{sname} high fee drag ({fees / gross_wins * 100:.0f}% of gross wins)",
                     f"total_fees=${fees:.2f} vs gross_wins=${gross_wins:.2f}. Pass bar is <25%.",
+                    key=f"WARN:{sname}:high_fee_drag",
                 )
             elif gross_wins == 0 and fees > 0.50:
                 add(
@@ -538,7 +555,7 @@ def analyze(
     finding_keys: list[str] = []
     new_finding_count = 0
     for f in findings:
-        key = f"{f['severity']}:{f['category']}:{f['title']}"
+        key = f.pop("_key", None) or f"{f['severity']}:{f['category']}:{f['title']}"
         finding_keys.append(key)
         is_new = key not in prev_keys
         f["is_new"] = is_new

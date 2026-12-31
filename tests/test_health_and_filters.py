@@ -1148,3 +1148,56 @@ def test_cex_ohlcv_feed_fetch_live_prices_parses_and_caches() -> None:
     assert p1 == {"SUPER": 0.0992, "WLD": 0.2525}
     assert p2 == {"SUPER": 0.0992}
     assert fake.calls == 1
+
+
+def test_health_check_stable_finding_keys_dedup_across_cycles() -> None:
+    import time
+    from src.tools import health_check
+
+    now = time.time()
+
+    def _state(cycles: int, eq: float, pf: float, exp: float, fees: float) -> dict:
+        return {
+            "engine": {
+                "running": True, "global_kill_switch": False, "cycle_count": cycles,
+                "last_cycle_ts": now - 5, "last_cycle_duration_ms": 900,
+                "macro_regime_v8": "CHOP",
+                "sol_regime": {"regime": "RISK_ON", "sol_price_usd": 60.0, "sol_1h_pct": 0.1, "sol_5m_pct": 0.05},
+            },
+            "feeds": {
+                k: {"status": "ok", "last_ok": now - 5, "error": ""}
+                for k in (
+                    "dexscreener", "rugcheck", "cex_ohlcv_feed", "hyperliquid_oi_funding",
+                    "donch_kc_4h_scan", "rsi_swing_4h_scan", "nfi_bull_1h_scan",
+                    "crash_bounce_1h_scan", "scalp_5m_lab_scan", "helius",
+                )
+            },
+            "strategies": {
+                "nfi_bull_1h": {
+                    "equity_usd": 100.0, "limit_shadow_equity_usd": 100.0, "limit_fee_saved_usd": 0.0,
+                    "total_pnl_pct": 0.0, "closed_trades": 0, "open_positions_count": 0, "blocked_count": 0,
+                    "total_fees_usd": 0.0, "win_rate_pct": 0.0, "profit_factor": 0.0,
+                    "expectancy_usd": 0.0, "max_drawdown_pct": 0.0, "paused": False,
+                },
+                "scalp_5m_lab": {
+                    "equity_usd": eq, "limit_shadow_equity_usd": 100.5, "limit_fee_saved_usd": 1.2,
+                    "total_pnl_pct": eq - 100.0, "closed_trades": 10, "open_positions_count": 0, "blocked_count": 0,
+                    "total_fees_usd": fees, "win_rate_pct": 30.0, "profit_factor": pf,
+                    "expectancy_usd": exp, "max_drawdown_pct": 0.5, "consecutive_losses": 5, "paused": False,
+                },
+            },
+            "positions": [],
+            "trades": [
+                {"strategy": "scalp_5m_lab", "side": "SELL", "symbol": "RED", "reason": "SCALP_TP (+1.27%)", "realized_pnl_usd": 0.05, "fee_usd": 0.03, "timestamp": now - 10},
+            ],
+            "blocked_events": [],
+            "injection_alerts": [],
+            "wallets": [],
+            "recent_wallet_events": [],
+        }
+
+    r1 = health_check.analyze({"running": True, "cycle_count": 700}, _state(700, 99.5, 0.69, -0.02, 1.2), None, "https://example.test")
+    assert r1["new_finding_count"] > 0
+    prev = {"cycle_count": 700, "checked_at": now - 3600, "finding_keys": r1["finding_keys"], "strategies": r1["strategies"]}
+    r2 = health_check.analyze({"running": True, "cycle_count": 1061}, _state(1061, 98.2, 0.34, -0.05, 2.0), prev, "https://example.test")
+    assert r2["new_finding_count"] == 0, [f for f in r2["findings"] if f.get("is_new")]
