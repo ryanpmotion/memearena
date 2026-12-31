@@ -932,7 +932,7 @@ def test_limit_shadow_maker_equity_tracks_fee_savings(tmp_path: Path) -> None:
 
     cfg = AppConfig(db_path=tmp_path / "test.db", wallets_path=tmp_path / "wallets.json")
     eng = PaperTradingEngine(cfg)
-    mkt = TokenMarketData(
+    cex_mkt = TokenMarketData(
         mint="CEX:SOL",
         symbol="SOL",
         name="SOL (Spot/Perp)",
@@ -943,7 +943,7 @@ def test_limit_shadow_maker_equity_tracks_fee_savings(tmp_path: Path) -> None:
         volume_1h_usd=1_000_000.0,
         pair_age_minutes=500_000.0,
     )
-    sig = StrategySignal(
+    cex_sig = StrategySignal(
         strategy="donch_kc_4h",
         mint="CEX:SOL",
         symbol="SOL",
@@ -952,15 +952,41 @@ def test_limit_shadow_maker_equity_tracks_fee_savings(tmp_path: Path) -> None:
         confidence=0.8,
         source="cex_4h_donch_kc_4h",
         reason="test",
-        market=mkt,
+        market=cex_mkt,
+        timestamp=time.time(),
+    )
+    dex_mkt = TokenMarketData(
+        mint="So11111111111111111111111111111111111111112",
+        symbol="MEME",
+        name="Meme",
+        dex_id="raydium",
+        price_usd=1.0,
+        liquidity_usd=200_000.0,
+        volume_5m_usd=50_000.0,
+        volume_1h_usd=200_000.0,
+        pair_age_minutes=5_000.0,
+    )
+    dex_sig = StrategySignal(
+        strategy="smart_money",
+        mint=dex_mkt.mint,
+        symbol="MEME",
+        name="Meme",
+        side="BUY",
+        confidence=0.8,
+        source="smart_money",
+        reason="test",
+        market=dex_mkt,
         timestamp=time.time(),
     )
     with eng._conn() as conn:
-        eng._execute_buy(conn, sig, 8.0)
-    snap = eng.get_snapshot()
-    s = snap["strategies"]["donch_kc_4h"]
-    assert s["limit_fee_saved_usd"] > 0.0
-    assert s["limit_shadow_equity_usd"] > s["equity_usd"]
+        cex_fill = eng._execute_buy(conn, cex_sig, 8.0)
+        dex_fill = eng._execute_buy(conn, dex_sig, 8.0)
+    # CEX strategies now execute on Maker limits (5 bps/leg, 0 bps slippage, $0 gas)
+    assert cex_fill["fee_usd"] == 0.004
+    assert cex_fill["price"] == 100.0
+    # smart_money Solana DEX trades keep full AMM fees + slippage + gas
+    assert dex_fill["fee_usd"] > 0.025
+    assert dex_fill["price"] > 1.0
     asyncio.run(eng.close())
 
 

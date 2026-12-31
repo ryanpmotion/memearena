@@ -27,6 +27,11 @@ STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h", "
 SWING_STRATEGIES = ("donch_kc_4h", "rsi_swing_4h", "nfi_bull_1h", "crash_bounce_1h", "scalp_5m_lab")
 CHAMPION_CEX_STRATEGIES = frozenset(SWING_STRATEGIES)
 
+# Execution venue: CEX/Hyperliquid Maker limits for CEX:* strategies (0.10% RT = 5 bps/leg, $0 gas, 0 bps slip)
+# Matches MajorArena (/major) cost model. Solana DEX strategies (smart_money) keep full AMM fees + gas.
+CEX_MAKER_LEG_FEE_BPS = 5
+CEX_MAKER_SLIPPAGE_BPS = 0
+
 
 class PaperTradingEngine:
     """Real-time dual-strategy paper trading arena with SQLite persistence."""
@@ -213,6 +218,29 @@ class PaperTradingEngine:
         swap_fee = gross_usd * (fee_bps / 10_000.0)
         return round(swap_fee + self.cfg.risk.solana_network_fee_usd, 4), fee_bps
 
+    @staticmethod
+    def _is_cex_maker(mint: str, strategy: str) -> bool:
+        return str(mint).startswith("CEX:") and strategy in CHAMPION_CEX_STRATEGIES
+
+    def _compute_exec_costs(
+        self,
+        mint: str,
+        strategy: str,
+        gross_est_usd: float,
+        market_price: float,
+        liquidity_usd: float,
+        dex_id: str,
+        is_buy: bool,
+    ) -> tuple[int, float, float]:
+        """Return (slippage_bps, exec_price, fee_usd) for the active execution venue."""
+        if self._is_cex_maker(mint, strategy):
+            fee_usd = round(gross_est_usd * (CEX_MAKER_LEG_FEE_BPS / 10_000.0), 4)
+            return CEX_MAKER_SLIPPAGE_BPS, market_price, fee_usd
+        slippage_bps = self._compute_slippage_bps(gross_est_usd, liquidity_usd)
+        exec_price = market_price * (1.0 + slippage_bps / 10_000.0 if is_buy else 1.0 - slippage_bps / 10_000.0)
+        net_fee, _fee_bps = self._compute_swap_fee_usd(gross_est_usd, dex_id)
+        return slippage_bps, exec_price, net_fee
+
     def _get_portfolio_state(self, conn: sqlite3.Connection, strategy: str) -> dict[str, Any]:
         p = dict(conn.execute("SELECT * FROM portfolios WHERE strategy=?", (strategy,)).fetchone())
         positions = [
@@ -246,9 +274,15 @@ class PaperTradingEngine:
     ) -> dict[str, Any]:
         now = time.time()
         liq = signal.market.liquidity_usd
-        slippage_bps = self._compute_slippage_bps(size_usd, liq)
-        exec_price = signal.market.price_usd * (1.0 + slippage_bps / 10_000.0)
-        net_fee, _fee_bps = self._compute_swap_fee_usd(size_usd, signal.market.dex_id)
+        slippage_bps, exec_price, net_fee = self._compute_exec_costs(
+            signal.mint,
+            signal.strategy,
+            size_usd,
+            signal.market.price_usd,
+            liq,
+            signal.market.dex_id,
+            is_buy=True,
+        )
         effective_spend = max(0.0, size_usd - net_fee)
         qty = effective_spend / exec_price if exec_price > 0 else 0.0
 
@@ -343,10 +377,16 @@ class PaperTradingEngine:
         entry_val_rem = float(pos["entry_value_usd"]) - entry_val_sold
 
         gross_est = sell_qty * market_price
-        slippage_bps = self._compute_slippage_bps(gross_est, liquidity_usd)
-        exec_price = market_price * (1.0 - slippage_bps / 10_000.0)
+        slippage_bps, exec_price, net_fee = self._compute_exec_costs(
+            str(pos["mint"]),
+            str(pos["strategy"]),
+            gross_est,
+            market_price,
+            liquidity_usd,
+            str(pos.get("dex_id") or ""),
+            is_buy=False,
+        )
         gross_usd = sell_qty * exec_price
-        net_fee, _fee_bps = self._compute_swap_fee_usd(gross_usd, str(pos.get("dex_id") or ""))
         net_proceeds = max(0.0, gross_usd - net_fee)
         realized_pnl = net_proceeds - entry_val_sold
 
@@ -406,10 +446,16 @@ class PaperTradingEngine:
         now = time.time()
         qty = float(pos["qty"])
         gross_est = qty * market_price
-        slippage_bps = self._compute_slippage_bps(gross_est, liquidity_usd)
-        exec_price = market_price * (1.0 - slippage_bps / 10_000.0)
+        slippage_bps, exec_price, net_fee = self._compute_exec_costs(
+            str(pos["mint"]),
+            str(pos["strategy"]),
+            gross_est,
+            market_price,
+            liquidity_usd,
+            str(pos.get("dex_id") or ""),
+            is_buy=False,
+        )
         gross_usd = qty * exec_price
-        net_fee, _fee_bps = self._compute_swap_fee_usd(gross_usd, str(pos.get("dex_id") or ""))
         net_proceeds = max(0.0, gross_usd - net_fee)
         realized_pnl = net_proceeds - float(pos["entry_value_usd"])
 
